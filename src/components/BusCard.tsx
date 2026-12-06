@@ -14,12 +14,15 @@ interface BusCardProps {
 }
 
 export function BusCard({ title, subtitle, departures, currentIndex, isLoading, error, delay = 0 }: BusCardProps) {
-  const [selectedIndex, setSelectedIndex] = useState(currentIndex);
+  // currentIndex === departures.length means every bus today has already left.
+  const allGone = departures.length > 0 && currentIndex >= departures.length;
+  const startIndex = allGone ? departures.length - 1 : currentIndex;
+  const [selectedIndex, setSelectedIndex] = useState(startIndex);
 
   // Reset to current when data refreshes
   useEffect(() => {
-    setSelectedIndex(currentIndex);
-  }, [currentIndex, departures]);
+    setSelectedIndex(startIndex);
+  }, [startIndex, departures]);
 
   const selectedBus = departures[selectedIndex];
   const lastBus = departures.length > 1 ? departures[departures.length - 1] : undefined;
@@ -61,6 +64,14 @@ export function BusCard({ title, subtitle, departures, currentIndex, isLoading, 
           <div className="text-brown/50 text-xl py-8">No buses running right now.</div>
         ) : (
           <div>
+            {allGone && (
+              <div className="last-bus-callout mb-6" role="status">
+                <p className="text-xl font-semibold text-brown m-0">
+                  There are no more buses today. The last one has already left.
+                </p>
+              </div>
+            )}
+
             {selectedBus && (
               <div>
                 <p className="text-xl text-brown/80 mb-2 flex items-center gap-2">
@@ -107,7 +118,7 @@ export function BusCard({ title, subtitle, departures, currentIndex, isLoading, 
               </div>
             )}
 
-            {lastBus && lastBus !== selectedBus && (
+            {lastBus && lastBus !== selectedBus && !allGone && (
               <div className="last-bus-callout">
                 <p className="text-xl font-medium text-brown m-0 flex items-center gap-2">
                   The last bus today leaves at {formatTime12h(lastBus.best_departure_estimate)} — Bus {lastBus.line}

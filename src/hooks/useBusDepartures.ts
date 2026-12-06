@@ -1,5 +1,6 @@
 import { useEffect, useState, useCallback, useRef } from 'react';
 import { getLiveDepartures, getAlerts, BusDeparture, Alert } from '../services/transportApi';
+import { findNextIndex } from '../utils/time';
 
 // Hunstanton departures go from Stand A and Stand B (Bay 1 is arrivals-only)
 const HUNSTANTON_STANDS = ['2900H5315', '2900H5314'];
@@ -35,8 +36,7 @@ export function useBusDepartures(targetDestination: string) {
       minute: '2-digit',
       hour12: false,
     });
-    const idx = departures.findIndex((d) => d.best_departure_estimate >= now);
-    return idx >= 0 ? idx : departures.length - 1;
+    return findNextIndex(departures, now);
   }
 
   const fetchBuses = useCallback(async () => {
