@@ -17,8 +17,8 @@ Built for an elderly relative (83) — clarity and correctness are paramount.
 ## Architecture
 - `server.ts` — Express entry point: `POST /api/ai/ask`, `GET /api/departures/:atcocode`, `GET /api/alerts`, `GET /api/bustimes/*` proxy, static file serving. Server blocks startup until timetable cache is populated.
 - `server/departures.ts` — **Timetable-only** data layer:
-  - Scrapes bustimes.org HTML for timetable data (cheerio)
-  - 4-hour TTL cache, serves stale data on expiry until refresh succeeds. Background refresh triggers on expiry detection (checked every 60s) + startup.
+  - Scrapes bustimes.org HTML for timetable data (cheerio). The departures page is paginated (~12 rows): the scraper starts at `time=00:00` and follows "Later" links while they stay on today's date, so the cache holds the whole day. Times are padded to `HH:MM` at scrape time.
+  - 4-hour TTL cache, also refreshed when the UK date changes; serves stale data on expiry until refresh succeeds. Background refresh triggers on expiry detection (checked every 60s) + startup.
   - `getDepartureSummary()` builds plain-text summary injected into every AI prompt
   - `STAND_DESTINATIONS` maps ATCO codes to human-readable destination labels (critical for AI context — scraped direction text is misleading)
   - Alerts disabled (returns `[]`) — will re-enable when reliable confirmation method found
@@ -93,6 +93,11 @@ Built for an elderly relative (83) — clarity and correctness are paramount.
 - Every fetch in the chain needs a timeout: Gemini API, client AI fetch, client departures fetch, proxy upstream
 - API responses need `Cache-Control: no-store` or Cloudflare may cache error responses
 - Fixed-hour refresh schedule (6/10/14/18) had gaps — expiry-based refresh is more robust
+
+### 6 December 2026
+- bustimes.org departures are paginated. Reading only the first page made "last bus today" (card and AI summary) the ~12th upcoming bus, e.g. 12:35 instead of 20:35.
+- After the last bus, the card used to label the departed last bus "Your next bus". `findNextIndex` now returns `length` when all have gone.
+- Jev fast path parsed `HH:MM` with `new Date()` (Invalid Date) and never answered; compare minutes instead.
 
 ## CI and Dependabot
 - `smoke-test.yml` runs lint (tsc), build and unit tests (`npm test`, `node:test` files in `server/*.test.ts`) on every PR.

@@ -50,6 +50,7 @@ const ALL_ATCO_CODES = Object.keys(STOP_NAMES);
 interface CacheEntry {
   data: StopDepartures;
   expires: number;
+  date: string; // UK date the timetable is for; refresh when the day changes
 }
 
 const timetableCache = new Map<string, CacheEntry>();
@@ -148,24 +149,10 @@ function filterPastDepartures(stop: StopDepartures): StopDepartures {
 
 // --- Timetable Source: bustimes.org ---
 
-async function fetchBustimesXhr(atcocode: string): Promise<StopDepartures | null> {
-  const url = `https://bustimes.org/stops/${atcocode}/departures`;
-
-  const res = await fetch(url, {
-    headers: {
-      'User-Agent': 'NWN-Bustimes/1.0',
-      Accept: 'text/html',
-    },
-    signal: AbortSignal.timeout(10_000),
-  });
-
-  if (!res.ok) return null;
-
-  const html = await res.text();
+/** Parse one bustimes.org departures page into rows (dated `date`). */
+export function parseDeparturesPage(html: string, date: string): BusDeparture[] {
   const $ = cheerio.load(html);
-
   const departures: BusDeparture[] = [];
-  const today = todayStr();
 
   $('table tbody tr').each((_i, row) => {
     const $row = $(row);
@@ -189,9 +176,59 @@ async function fetchBustimesXhr(atcocode: string): Promise<StopDepartures | null
       aimed_departure_time: scheduled,
       expected_departure_time: scheduled,
       best_departure_estimate: scheduled,
-      date: today,
+      date,
     });
   });
+
+  return departures;
+}
+
+/**
+ * The "Later" link's time, if it stays on `date`. bustimes.org shows ~12 rows per
+ * page; the last page of the day links to the next date with no time, so null
+ * means the day is complete.
+ */
+export function nextPageTime(html: string, date: string): string | null {
+  const href = cheerio.load(html)('p.next a').attr('href');
+  if (!href) return null;
+  const params = new URLSearchParams(href.replace(/^[^?]*\?/, ''));
+  const time = params.get('time');
+  return params.get('date') === date && time && normalizeTime(time) ? normalizeTime(time) : null;
+}
+
+const MAX_PAGES = 15; // ~180 departures; a busy stand runs well under that
+const PAGE_DELAY_MS = 300;
+
+async function fetchBustimesXhr(atcocode: string): Promise<StopDepartures | null> {
+  const today = todayStr();
+  const departures: BusDeparture[] = [];
+  // Start at midnight and follow "Later" links so the cache holds the whole day.
+  // Only the first page used to be read, so "last bus today" was really the
+  // ~12th upcoming bus.
+  let time: string | null = '00:00';
+
+  for (let page = 0; time && page < MAX_PAGES; page++) {
+    if (page > 0) await new Promise((resolve) => setTimeout(resolve, PAGE_DELAY_MS));
+    const url = `https://bustimes.org/stops/${atcocode}/departures?date=${today}&time=${encodeURIComponent(time)}`;
+    const res = await fetch(url, {
+      headers: {
+        'User-Agent': 'NWN-Bustimes/1.0',
+        Accept: 'text/html',
+      },
+      signal: AbortSignal.timeout(10_000),
+    });
+
+    if (!res.ok) {
+      if (page === 0) return null;
+      // A later page failed: a partial day would understate the last bus.
+      throw new Error(`bustimes.org page ${page + 1} returned ${res.status}`);
+    }
+
+    const html = await res.text();
+    departures.push(...parseDeparturesPage(html, today));
+    const next = nextPageTime(html, today);
+    time = next && next > time ? next : null; // guard against a link that doesn't advance
+  }
 
   // Deduplicate: bustimes.org sometimes returns duplicate rows with different trip IDs
   const seen = new Set<string>();
@@ -274,7 +311,20 @@ export function getAlerts(): Alert[] {
 
 // --- Background Jobs ---
 
+let refreshInFlight = false;
+
 async function refreshTimetableCache(): Promise<void> {
+  // A whole-day scrape takes longer than the 60s expiry check; never overlap runs.
+  if (refreshInFlight) return;
+  refreshInFlight = true;
+  try {
+    await doRefreshTimetableCache();
+  } finally {
+    refreshInFlight = false;
+  }
+}
+
+async function doRefreshTimetableCache(): Promise<void> {
   console.log('[timetable] Refreshing timetable cache for all stops...');
   let populated = 0;
 
@@ -282,7 +332,7 @@ async function refreshTimetableCache(): Promise<void> {
     try {
       const result = await fetchBustimesXhr(atcocode);
       if (result) {
-        timetableCache.set(atcocode, { data: result, expires: Date.now() + TIMETABLE_TTL });
+        timetableCache.set(atcocode, { data: result, expires: Date.now() + TIMETABLE_TTL, date: todayStr() });
         populated++;
       }
       await new Promise((resolve) => setTimeout(resolve, 2_000));
@@ -316,9 +366,10 @@ export async function startBackgroundJobs(): Promise<void> {
   // Refresh when any cache entry has expired, checked every 60s
   setInterval(() => {
     const now = Date.now();
+    const today = todayStr();
     const anyExpired = ALL_ATCO_CODES.some((code) => {
       const entry = timetableCache.get(code);
-      return !entry || entry.expires <= now;
+      return !entry || entry.expires <= now || entry.date !== today;
     });
     if (anyExpired) {
       void refreshTimetableCache();

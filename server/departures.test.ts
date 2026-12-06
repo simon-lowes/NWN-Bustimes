@@ -10,3 +10,23 @@ test('pads single-digit hours so string sort matches time order', () => {
 test('rejects non-times', () => {
   for (const bad of ['', 'Due', '25:00', '12:60', '12:5', '1435']) assert.equal(normalizeTime(bad), null, bad);
 });
+
+import { parseDeparturesPage, nextPageTime } from './departures.js';
+
+const page = (rows: string, next: string) => `<table><thead><tr><th>To</th><th>Scheduled</th></tr></thead><tbody>${rows}</tbody></table>${next}`;
+const row = (line: string, time: string) => `<tr><td>${line}</td><td>King’s Lynn <span class="vehicle">YX12</span></td><td>${time}</td></tr>`;
+
+test('parses rows, strips vehicle tags, pads times', () => {
+  const deps = parseDeparturesPage(page(row('36', '8:35') + row('34', '09:05'), ''), '2026-12-06');
+  assert.deepEqual(deps.map((d) => [d.line, d.direction, d.aimed_departure_time, d.date]), [
+    ['36', 'King’s Lynn', '08:35', '2026-12-06'],
+    ['34', 'King’s Lynn', '09:05', '2026-12-06'],
+  ]);
+});
+test('follows the Later link while it stays on the same day', () => {
+  assert.equal(nextPageTime(page('', '<p class="next"><a href="?date=2026-12-06&amp;time=12%3A35">Later</a></p>'), '2026-12-06'), '12:35');
+});
+test('stops at the end of the day (link to next date, no time) or with no link', () => {
+  assert.equal(nextPageTime(page('', '<p class="next"><a href="?date=2026-12-07">Later</a></p>'), '2026-12-06'), null);
+  assert.equal(nextPageTime(page('', ''), '2026-12-06'), null);
+});
