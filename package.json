@@ -11,7 +11,8 @@
     "start": "node --env-file=.env --import=tsx server.ts",
     "preview": "npm run build && npm run start",
     "clean": "rm -rf dist",
-    "lint": "tsc --noEmit && tsc --noEmit -p tsconfig.server.json"
+    "lint": "tsc --noEmit && tsc --noEmit -p tsconfig.server.json",
+    "test": "node --import=tsx --test server/*.test.ts"
   },
   "dependencies": {
     "@google/genai": "^3.6.1",

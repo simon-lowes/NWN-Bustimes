@@ -1,5 +1,6 @@
-import { useEffect, useState, useCallback, useRef } from 'react';
+import { useEffect, useState, useCallback, useRef, useMemo } from 'react';
 import { getLiveDepartures, getAlerts, BusDeparture, Alert } from '../services/transportApi';
+import { findNextIndex } from '../utils/time';
 
 // Hunstanton departures go from Stand A and Stand B (Bay 1 is arrivals-only)
 const HUNSTANTON_STANDS = ['2900H5315', '2900H5314'];
@@ -16,11 +17,21 @@ const DESTINATION_STOPS: Record<string, string[]> = {
   'West Lynn':     ['2900K13139'],           // Stand C: 2, 3
 };
 
+const STALE_AFTER_MS = 30 * 60 * 1000;
+
+function ukTimeHHMM(): string {
+  return new Date().toLocaleString('en-GB', { timeZone: 'Europe/London', hour: '2-digit', minute: '2-digit', hour12: false });
+}
+
+function ukDate(): string {
+  return new Intl.DateTimeFormat('en-CA', { timeZone: 'Europe/London' }).format(new Date());
+}
+
 export function useBusDepartures(targetDestination: string) {
   const [hunstantonDepartures, setHunstantonDepartures] = useState<BusDeparture[]>([]);
   const [kingsLynnDepartures, setKingsLynnDepartures] = useState<BusDeparture[]>([]);
-  const [hunstantonCurrentIndex, setHunstantonCurrentIndex] = useState(0);
-  const [kingsLynnCurrentIndex, setKingsLynnCurrentIndex] = useState(0);
+  const [hunstantonFirstTomorrow, setHunstantonFirstTomorrow] = useState<BusDeparture | null>(null);
+  const [kingsLynnFirstTomorrow, setKingsLynnFirstTomorrow] = useState<BusDeparture | null>(null);
   const [isLoading, setIsLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [lastSync, setLastSync] = useState<string | null>(null);
@@ -28,15 +39,15 @@ export function useBusDepartures(targetDestination: string) {
 
   const controllerRef = useRef<AbortController | null>(null);
 
-  function findCurrentIndex(departures: BusDeparture[]): number {
-    const now = new Date().toLocaleString('en-GB', {
-      timeZone: 'Europe/London',
-      hour: '2-digit',
-      minute: '2-digit',
-      hour12: false,
-    });
-    const idx = departures.findIndex((d) => d.best_departure_estimate >= now);
-    return idx >= 0 ? idx : departures.length - 1;
+  // "Next bus" depends on the clock, not just the data: recompute it as time passes
+  // so a page left open never keeps pointing at a bus that has already gone.
+  const [nowHHMM, setNowHHMM] = useState(ukTimeHHMM);
+  const lastFetchRef = useRef<{ at: number; date: string }>({ at: 0, date: '' });
+  const hunstantonCurrentIndex = useMemo(() => findNextIndex(hunstantonDepartures, nowHHMM), [hunstantonDepartures, nowHHMM]);
+  const kingsLynnCurrentIndex = useMemo(() => findNextIndex(kingsLynnDepartures, nowHHMM), [kingsLynnDepartures, nowHHMM]);
+
+  function earliest(deps: BusDeparture[]): BusDeparture | null {
+    return [...deps].sort((a, b) => a.aimed_departure_time.localeCompare(b.aimed_departure_time))[0] ?? null;
   }
 
   const fetchBuses = useCallback(async () => {
@@ -58,20 +69,19 @@ export function useBusDepartures(targetDestination: string) {
       );
       const hunstantonSuccesses = hunstantonResults.filter((r) => r.ok);
       const hunstantonBuses: BusDeparture[] = [];
+      const hunstantonTomorrow: BusDeparture[] = [];
+      const toLynn = (dep: BusDeparture) => dep.direction.toLowerCase().includes('lynn') || dep.direction.toLowerCase().includes('king');
       for (const result of hunstantonResults) {
         if (result.ok) {
           for (const lineBuses of Object.values(result.data.departures)) {
-            for (const dep of lineBuses) {
-              if (dep.direction.toLowerCase().includes('lynn') || dep.direction.toLowerCase().includes('king')) {
-                hunstantonBuses.push(dep);
-              }
-            }
+            hunstantonBuses.push(...lineBuses.filter(toLynn));
           }
+          hunstantonTomorrow.push(...(result.data.tomorrow ?? []).filter(toLynn));
         }
       }
+      setHunstantonFirstTomorrow(earliest(hunstantonTomorrow));
       hunstantonBuses.sort((a, b) => a.aimed_departure_time.localeCompare(b.aimed_departure_time));
       setHunstantonDepartures(hunstantonBuses);
-      setHunstantonCurrentIndex(findCurrentIndex(hunstantonBuses));
 
       // King's Lynn: fetch relevant stands in parallel, merge results.
       // No direction filter needed — stand selection determines the destination.
@@ -86,22 +96,26 @@ export function useBusDepartures(targetDestination: string) {
 
       const klSuccesses = standResults.filter((r) => r.ok);
       const allKLBuses: BusDeparture[] = [];
+      const klTomorrow: BusDeparture[] = [];
       for (const result of standResults) {
         if (result.ok) {
           for (const lineBuses of Object.values(result.data.departures)) {
             allKLBuses.push(...lineBuses);
           }
+          klTomorrow.push(...(result.data.tomorrow ?? []));
         }
       }
+      setKingsLynnFirstTomorrow(earliest(klTomorrow));
       allKLBuses.sort((a, b) => a.aimed_departure_time.localeCompare(b.aimed_departure_time));
       setKingsLynnDepartures(allKLBuses);
-      setKingsLynnCurrentIndex(findCurrentIndex(allKLBuses));
 
       // If ALL fetches failed, show error instead of misleading "no buses"
       if (hunstantonSuccesses.length === 0 && klSuccesses.length === 0) {
         setError('Could not load bus times. Check your connection and try again.');
       } else {
-        setLastSync(new Date().toLocaleTimeString('en-GB', { hour: 'numeric', minute: '2-digit', hour12: true }));
+        setLastSync(new Date().toLocaleTimeString('en-GB', { hour: 'numeric', minute: '2-digit', hour12: true, timeZone: 'Europe/London' }));
+        lastFetchRef.current = { at: Date.now(), date: ukDate() };
+        setNowHHMM(ukTimeHHMM());
       }
     } catch (err) {
       if (err instanceof DOMException && err.name === 'AbortError') return;
@@ -132,10 +146,31 @@ export function useBusDepartures(targetDestination: string) {
     };
   }, [fetchBuses, fetchAlerts]);
 
+  // Tick the clock every 30s. When the tab comes back into view, update at once,
+  // and re-fetch if the data is old or from a previous day (phones keep tabs alive).
+  useEffect(() => {
+    const tick = () => setNowHHMM(ukTimeHHMM());
+    const interval = setInterval(tick, 30_000);
+    const onVisible = () => {
+      if (document.visibilityState !== 'visible') return;
+      tick();
+      const { at, date } = lastFetchRef.current;
+      if (at && (Date.now() - at > STALE_AFTER_MS || date !== ukDate())) {
+        void fetchBuses();
+        void fetchAlerts();
+      }
+    };
+    document.addEventListener('visibilitychange', onVisible);
+    return () => {
+      clearInterval(interval);
+      document.removeEventListener('visibilitychange', onVisible);
+    };
+  }, [fetchBuses, fetchAlerts]);
+
   const refresh = useCallback(() => {
     void fetchBuses();
     void fetchAlerts();
   }, [fetchBuses, fetchAlerts]);
 
-  return { hunstantonDepartures, kingsLynnDepartures, hunstantonCurrentIndex, kingsLynnCurrentIndex, isLoading, error, lastSync, alerts, refresh };
+  return { hunstantonDepartures, kingsLynnDepartures, hunstantonCurrentIndex, kingsLynnCurrentIndex, hunstantonFirstTomorrow, kingsLynnFirstTomorrow, isLoading, error, lastSync, alerts, refresh };
 }

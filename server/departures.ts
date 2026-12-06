@@ -15,6 +15,8 @@ export interface StopDepartures {
   departures: {
     [line: string]: BusDeparture[];
   };
+  /** First page (~12 rows, earliest first) of tomorrow's timetable, for "first bus tomorrow". */
+  tomorrow?: BusDeparture[];
 }
 
 export interface Alert {
@@ -50,6 +52,7 @@ const ALL_ATCO_CODES = Object.keys(STOP_NAMES);
 interface CacheEntry {
   data: StopDepartures;
   expires: number;
+  date: string; // UK date the timetable is for; refresh when the day changes
 }
 
 const timetableCache = new Map<string, CacheEntry>();
@@ -57,7 +60,7 @@ const TIMETABLE_TTL = 4 * 60 * 60 * 1000; // 4 hours
 
 // --- Helpers ---
 
-function getUKTimeNow(): string {
+export function getUKTimeNow(): string {
   return new Date().toLocaleString('en-GB', {
     timeZone: 'Europe/London',
     hour: '2-digit',
@@ -71,7 +74,7 @@ function getUKTimeNow(): string {
  * Returns null when the string is not a valid time so callers can decide
  * how to treat unparseable values (never compared lexicographically).
  */
-function timeToMinutes(time: string): number | null {
+export function timeToMinutes(time: string): number | null {
   const match = /^(\d{1,2}):(\d{2})$/.exec(time);
   if (!match) return null;
   const hours = Number(match[1]);
@@ -80,7 +83,25 @@ function timeToMinutes(time: string): number | null {
   return hours * 60 + minutes;
 }
 
-function todayStr(): string {
+/**
+ * Normalise a scraped "H:MM"/"HH:MM" time to zero-padded "HH:MM", or null if
+ * invalid. Padding at the scrape boundary keeps every consumer (frontend sort
+ * and "next bus" highlight, AI summary) correct with plain string comparison.
+ */
+export function normalizeTime(time: string): string | null {
+  const minutes = timeToMinutes(time.trim());
+  if (minutes === null) return null;
+  return `${String(Math.floor(minutes / 60)).padStart(2, '0')}:${String(minutes % 60).padStart(2, '0')}`;
+}
+
+/** The UK calendar date after `today` ("YYYY-MM-DD"). */
+export function nextDateStr(today: string): string {
+  const d = new Date(`${today}T12:00:00Z`);
+  d.setUTCDate(d.getUTCDate() + 1);
+  return d.toISOString().slice(0, 10);
+}
+
+export function todayStr(): string {
   // Use UK timezone, not UTC — avoids off-by-one during BST (midnight-1am)
   const parts = new Intl.DateTimeFormat('en-CA', { timeZone: 'Europe/London' }).formatToParts(new Date());
   const year = parts.find((p) => p.type === 'year')?.value ?? '2026';
@@ -137,24 +158,10 @@ function filterPastDepartures(stop: StopDepartures): StopDepartures {
 
 // --- Timetable Source: bustimes.org ---
 
-async function fetchBustimesXhr(atcocode: string): Promise<StopDepartures | null> {
-  const url = `https://bustimes.org/stops/${atcocode}/departures`;
-
-  const res = await fetch(url, {
-    headers: {
-      'User-Agent': 'NWN-Bustimes/1.0',
-      Accept: 'text/html',
-    },
-    signal: AbortSignal.timeout(10_000),
-  });
-
-  if (!res.ok) return null;
-
-  const html = await res.text();
+/** Parse one bustimes.org departures page into rows (dated `date`). */
+export function parseDeparturesPage(html: string, date: string): BusDeparture[] {
   const $ = cheerio.load(html);
-
   const departures: BusDeparture[] = [];
-  const today = todayStr();
 
   $('table tbody tr').each((_i, row) => {
     const $row = $(row);
@@ -168,10 +175,9 @@ async function fetchBustimesXhr(atcocode: string): Promise<StopDepartures | null
     const dirCell = $(cells[1]).clone();
     dirCell.find('.vehicle').remove();
     const direction = dirCell.text().trim();
-    const scheduled = $(cells[2]).text().trim();
+    const scheduled = normalizeTime($(cells[2]).text());
 
     if (!line || !scheduled) return;
-    if (!/^\d{1,2}:\d{2}$/.test(scheduled)) return;
 
     departures.push({
       line,
@@ -179,23 +185,96 @@ async function fetchBustimesXhr(atcocode: string): Promise<StopDepartures | null
       aimed_departure_time: scheduled,
       expected_departure_time: scheduled,
       best_departure_estimate: scheduled,
-      date: today,
+      date,
     });
   });
 
-  // Deduplicate: bustimes.org sometimes returns duplicate rows with different trip IDs
+  return departures;
+}
+
+/**
+ * The "Later" link's time, if it stays on `date`. bustimes.org shows ~12 rows per
+ * page; the last page of the day links to the next date with no time, so null
+ * means the day is complete.
+ */
+export function nextPageTime(html: string, date: string): string | null {
+  const href = cheerio.load(html)('p.next a').attr('href');
+  if (!href) return null;
+  const params = new URLSearchParams(href.replace(/^[^?]*\?/, ''));
+  const time = params.get('time');
+  return params.get('date') === date && time && normalizeTime(time) ? normalizeTime(time) : null;
+}
+
+const MAX_PAGES = 15; // ~180 departures; a busy stand runs well under that
+const PAGE_DELAY_MS = 300;
+
+async function fetchPage(atcocode: string, date: string, time: string): Promise<Response> {
+  const url = `https://bustimes.org/stops/${atcocode}/departures?date=${date}&time=${encodeURIComponent(time)}`;
+  return fetch(url, {
+    headers: {
+      'User-Agent': 'NWN-Bustimes/1.0',
+      Accept: 'text/html',
+    },
+    signal: AbortSignal.timeout(10_000),
+  });
+}
+
+function dedupe(departures: BusDeparture[]): BusDeparture[] {
+  // bustimes.org sometimes returns duplicate rows with different trip IDs,
+  // and consecutive pages overlap by one row.
   const seen = new Set<string>();
-  const deduped = departures.filter((d) => {
+  return departures.filter((d) => {
     const key = `${d.line}|${d.aimed_departure_time}|${d.direction}`;
     if (seen.has(key)) return false;
     seen.add(key);
     return true;
   });
+}
 
-  if (deduped.length === 0) return null;
+async function fetchBustimesXhr(atcocode: string): Promise<StopDepartures | null> {
+  const today = todayStr();
+  const departures: BusDeparture[] = [];
+  // Start at midnight and follow "Later" links so the cache holds the whole day.
+  // Only the first page used to be read, so "last bus today" was really the
+  // ~12th upcoming bus.
+  let time: string | null = '00:00';
+
+  for (let page = 0; time && page < MAX_PAGES; page++) {
+    if (page > 0) await new Promise((resolve) => setTimeout(resolve, PAGE_DELAY_MS));
+    const res = await fetchPage(atcocode, today, time);
+
+    if (!res.ok) {
+      if (page === 0) return null;
+      // A later page failed: a partial day would understate the last bus.
+      throw new Error(`bustimes.org page ${page + 1} returned ${res.status}`);
+    }
+
+    const html = await res.text();
+    departures.push(...parseDeparturesPage(html, today));
+    const next = nextPageTime(html, today);
+    time = next && next > time ? next : null; // guard against a link that doesn't advance
+  }
+
+  // Tomorrow's first page, so the app can say when the first bus tomorrow is once
+  // today's last has gone. Optional: a failure here must not lose today's data.
+  let tomorrow: BusDeparture[] = [];
+  try {
+    await new Promise((resolve) => setTimeout(resolve, PAGE_DELAY_MS));
+    const tomorrowDate = nextDateStr(today);
+    const res = await fetchPage(atcocode, tomorrowDate, '00:00');
+    if (res.ok) {
+      tomorrow = dedupe(parseDeparturesPage(await res.text(), tomorrowDate))
+        .sort((a, b) => a.aimed_departure_time.localeCompare(b.aimed_departure_time));
+    }
+  } catch (err) {
+    console.warn(`[timetable] Tomorrow's first page failed for ${atcocode}:`, err);
+  }
+
+  const deduped = dedupe(departures);
+  if (deduped.length === 0 && tomorrow.length === 0) return null;
 
   const name = STOP_NAMES[atcocode] ?? 'Bus Stop';
-  return { atcocode, name, departures: groupByLine(deduped) };
+  return { atcocode, name, departures: groupByLine(deduped), tomorrow };
 }
 
 // --- Public API ---
@@ -219,37 +298,44 @@ export async function getDepartures(
 }
 
 /**
+ * One stop's block in the AI summary. Distinguishes "no data loaded" from "every
+ * bus today has left", so the model can name the departed last bus instead of
+ * telling the user to refresh.
+ */
+export function formatStopSummary(stopName: string, serves: string, full: BusDeparture[], upcoming: BusDeparture[], tomorrow: BusDeparture[] = []): string {
+  const header = `${stopName} (${serves})`;
+  const first = tomorrow[0];
+  const firstTomorrow = first ? ` The first bus tomorrow is Route ${first.line} at ${first.aimed_departure_time}.` : '';
+  if (full.length === 0) {
+    return first
+      ? `${header}: No buses are scheduled from this stop today.${firstTomorrow}`
+      : `${header}: No departure data loaded for this stop.`;
+  }
+  if (upcoming.length === 0) {
+    const last = [...full].sort((a, b) => a.aimed_departure_time.localeCompare(b.aimed_departure_time)).at(-1)!;
+    return `${header}: All of today's scheduled buses have already departed. The last one was Route ${last.line} at ${last.aimed_departure_time}.${firstTomorrow}`;
+  }
+
+  const byLine = groupByLine(upcoming);
+  const depStrings: string[] = [];
+  for (const [line, deps] of Object.entries(byLine)) {
+    const times = [...new Set(deps.map((d) => d.aimed_departure_time))].sort();
+    depStrings.push(`  Route ${line}: ${times.join(', ')} (LAST TODAY: ${times[times.length - 1]})`);
+  }
+  return `${header}:\n${depStrings.join('\n')}`;
+}
+
+/**
  * Build a plain-text summary of current departures for all stops.
  * Used to ground the AI assistant in real timetable data.
  */
 export async function getDepartureSummary(): Promise<string> {
   const lines: string[] = [];
-
   for (const atcocode of ALL_ATCO_CODES) {
-    const data = await getDepartures(atcocode);
-    const stopName = data.name;
-    const serves = STAND_DESTINATIONS[atcocode] ?? '';
-    const allDeps = Object.entries(data.departures);
-
-    if (allDeps.length === 0) {
-      lines.push(`${stopName} (${serves}): No upcoming departures found.`);
-      continue;
-    }
-
-    const depStrings: string[] = [];
-    for (const [line, deps] of allDeps) {
-      const seen = new Set<string>();
-      const times: string[] = [];
-      for (const d of deps) {
-        if (seen.has(d.aimed_departure_time)) continue;
-        seen.add(d.aimed_departure_time);
-        times.push(d.aimed_departure_time);
-      }
-      depStrings.push(`  Route ${line}: ${times.join(', ')} (LAST: ${times[times.length - 1]})`);
-    }
-    lines.push(`${stopName} (${serves}):\n${depStrings.join('\n')}`);
+    const full = await getDepartures(atcocode, { full: true });
+    const upcoming = await getDepartures(atcocode);
+    lines.push(formatStopSummary(full.name, STAND_DESTINATIONS[atcocode] ?? '', Object.values(full.departures).flat(), Object.values(upcoming.departures).flat(), full.tomorrow));
   }
-
   return lines.join('\n\n');
 }
 
@@ -264,7 +350,20 @@ export function getAlerts(): Alert[] {
 
 // --- Background Jobs ---
 
+let refreshInFlight = false;
+
 async function refreshTimetableCache(): Promise<void> {
+  // A whole-day scrape takes longer than the 60s expiry check; never overlap runs.
+  if (refreshInFlight) return;
+  refreshInFlight = true;
+  try {
+    await doRefreshTimetableCache();
+  } finally {
+    refreshInFlight = false;
+  }
+}
+
+async function doRefreshTimetableCache(): Promise<void> {
   console.log('[timetable] Refreshing timetable cache for all stops...');
   let populated = 0;
 
@@ -272,7 +371,7 @@ async function refreshTimetableCache(): Promise<void> {
     try {
       const result = await fetchBustimesXhr(atcocode);
       if (result) {
-        timetableCache.set(atcocode, { data: result, expires: Date.now() + TIMETABLE_TTL });
+        timetableCache.set(atcocode, { data: result, expires: Date.now() + TIMETABLE_TTL, date: todayStr() });
         populated++;
       }
       await new Promise((resolve) => setTimeout(resolve, 2_000));
@@ -306,9 +405,10 @@ export async function startBackgroundJobs(): Promise<void> {
   // Refresh when any cache entry has expired, checked every 60s
   setInterval(() => {
     const now = Date.now();
+    const today = todayStr();
     const anyExpired = ALL_ATCO_CODES.some((code) => {
       const entry = timetableCache.get(code);
-      return !entry || entry.expires <= now;
+      return !entry || entry.expires <= now || entry.date !== today;
     });
     if (anyExpired) {
       void refreshTimetableCache();
