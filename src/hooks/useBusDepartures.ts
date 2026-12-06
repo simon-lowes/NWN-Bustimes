@@ -22,6 +22,8 @@ export function useBusDepartures(targetDestination: string) {
   const [kingsLynnDepartures, setKingsLynnDepartures] = useState<BusDeparture[]>([]);
   const [hunstantonCurrentIndex, setHunstantonCurrentIndex] = useState(0);
   const [kingsLynnCurrentIndex, setKingsLynnCurrentIndex] = useState(0);
+  const [hunstantonFirstTomorrow, setHunstantonFirstTomorrow] = useState<BusDeparture | null>(null);
+  const [kingsLynnFirstTomorrow, setKingsLynnFirstTomorrow] = useState<BusDeparture | null>(null);
   const [isLoading, setIsLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [lastSync, setLastSync] = useState<string | null>(null);
@@ -37,6 +39,10 @@ export function useBusDepartures(targetDestination: string) {
       hour12: false,
     });
     return findNextIndex(departures, now);
+  }
+
+  function earliest(deps: BusDeparture[]): BusDeparture | null {
+    return [...deps].sort((a, b) => a.aimed_departure_time.localeCompare(b.aimed_departure_time))[0] ?? null;
   }
 
   const fetchBuses = useCallback(async () => {
@@ -58,17 +64,17 @@ export function useBusDepartures(targetDestination: string) {
       );
       const hunstantonSuccesses = hunstantonResults.filter((r) => r.ok);
       const hunstantonBuses: BusDeparture[] = [];
+      const hunstantonTomorrow: BusDeparture[] = [];
+      const toLynn = (dep: BusDeparture) => dep.direction.toLowerCase().includes('lynn') || dep.direction.toLowerCase().includes('king');
       for (const result of hunstantonResults) {
         if (result.ok) {
           for (const lineBuses of Object.values(result.data.departures)) {
-            for (const dep of lineBuses) {
-              if (dep.direction.toLowerCase().includes('lynn') || dep.direction.toLowerCase().includes('king')) {
-                hunstantonBuses.push(dep);
-              }
-            }
+            hunstantonBuses.push(...lineBuses.filter(toLynn));
           }
+          hunstantonTomorrow.push(...(result.data.tomorrow ?? []).filter(toLynn));
         }
       }
+      setHunstantonFirstTomorrow(earliest(hunstantonTomorrow));
       hunstantonBuses.sort((a, b) => a.aimed_departure_time.localeCompare(b.aimed_departure_time));
       setHunstantonDepartures(hunstantonBuses);
       setHunstantonCurrentIndex(findCurrentIndex(hunstantonBuses));
@@ -86,13 +92,16 @@ export function useBusDepartures(targetDestination: string) {
 
       const klSuccesses = standResults.filter((r) => r.ok);
       const allKLBuses: BusDeparture[] = [];
+      const klTomorrow: BusDeparture[] = [];
       for (const result of standResults) {
         if (result.ok) {
           for (const lineBuses of Object.values(result.data.departures)) {
             allKLBuses.push(...lineBuses);
           }
+          klTomorrow.push(...(result.data.tomorrow ?? []));
         }
       }
+      setKingsLynnFirstTomorrow(earliest(klTomorrow));
       allKLBuses.sort((a, b) => a.aimed_departure_time.localeCompare(b.aimed_departure_time));
       setKingsLynnDepartures(allKLBuses);
       setKingsLynnCurrentIndex(findCurrentIndex(allKLBuses));
@@ -137,5 +146,5 @@ export function useBusDepartures(targetDestination: string) {
     void fetchAlerts();
   }, [fetchBuses, fetchAlerts]);
 
-  return { hunstantonDepartures, kingsLynnDepartures, hunstantonCurrentIndex, kingsLynnCurrentIndex, isLoading, error, lastSync, alerts, refresh };
+  return { hunstantonDepartures, kingsLynnDepartures, hunstantonCurrentIndex, kingsLynnCurrentIndex, hunstantonFirstTomorrow, kingsLynnFirstTomorrow, isLoading, error, lastSync, alerts, refresh };
 }

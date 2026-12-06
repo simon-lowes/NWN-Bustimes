@@ -39,3 +39,17 @@ test('summary: no data loaded is distinct from all departed', () => {
   assert.match(formatStopSummary('A', 'to KL', [d('36', '19:35'), d('34', '20:35')], []), /already departed.*Route 34 at 20:35/);
   assert.match(formatStopSummary('A', 'to KL', [d('34', '20:35')], [d('34', '20:35')]), /Route 34: 20:35 \(LAST TODAY: 20:35\)/);
 });
+
+import { nextDateStr } from './departures.js';
+
+test('nextDateStr crosses month, year and BST change days', () => {
+  assert.equal(nextDateStr('2026-12-31'), '2027-01-01');
+  assert.equal(nextDateStr('2026-03-28'), '2026-03-29');
+  assert.equal(nextDateStr('2026-10-25'), '2026-10-26');
+});
+test('summary gives first bus tomorrow when today is over or has no service', () => {
+  const d = (line: string, t: string, date = '2026-12-06') => ({ line, direction: 'x', aimed_departure_time: t, expected_departure_time: t, best_departure_estimate: t, date });
+  const tmr = [d('36', '08:35', '2026-12-07')];
+  assert.match(formatStopSummary('A', 'x', [d('34', '20:35')], [], tmr), /Route 34 at 20:35\. The first bus tomorrow is Route 36 at 08:35\./);
+  assert.match(formatStopSummary('A', 'x', [], [], tmr), /No buses are scheduled from this stop today\. The first bus tomorrow/);
+});

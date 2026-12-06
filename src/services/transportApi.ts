@@ -13,6 +13,8 @@ export interface StopDepartures {
   departures: {
     [line: string]: BusDeparture[];
   };
+  /** Earliest of tomorrow's departures (first page), for "first bus tomorrow". */
+  tomorrow?: BusDeparture[];
 }
 
 export interface Alert {

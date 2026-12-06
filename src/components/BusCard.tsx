@@ -8,12 +8,13 @@ interface BusCardProps {
   subtitle: string;
   departures: BusDeparture[];
   currentIndex: number;
+  firstTomorrow?: BusDeparture | null;
   isLoading: boolean;
   error: string | null;
   delay?: number;
 }
 
-export function BusCard({ title, subtitle, departures, currentIndex, isLoading, error, delay = 0 }: BusCardProps) {
+export function BusCard({ title, subtitle, departures, currentIndex, firstTomorrow, isLoading, error, delay = 0 }: BusCardProps) {
   // currentIndex === departures.length means every bus today has already left.
   const allGone = departures.length > 0 && currentIndex >= departures.length;
   const startIndex = allGone ? departures.length - 1 : currentIndex;
@@ -29,6 +30,12 @@ export function BusCard({ title, subtitle, departures, currentIndex, isLoading, 
   // Use the UK (Europe/London) calendar date to match the server's date stamps.
   // Using UTC here is off-by-one during the BST 00:00–01:00 window.
   const today = new Intl.DateTimeFormat('en-CA', { timeZone: 'Europe/London' }).format(new Date());
+
+  const tomorrowLine = firstTomorrow && (
+    <p className="text-xl text-brown mt-3 mb-0">
+      The first bus tomorrow leaves at <strong>{formatTime12h(firstTomorrow.best_departure_estimate)}</strong> — Bus {firstTomorrow.line}.
+    </p>
+  );
 
   const canGoBack = selectedIndex > 0;
   const canGoForward = selectedIndex < departures.length - 1;
@@ -61,7 +68,10 @@ export function BusCard({ title, subtitle, departures, currentIndex, isLoading, 
         ) : error ? (
           <div className="text-coral font-medium text-xl py-8" role="alert">{error}</div>
         ) : departures.length === 0 ? (
-          <div className="text-brown/50 text-xl py-8">No buses running right now.</div>
+          <div className="py-8">
+            <p className="text-brown/80 text-xl m-0">There are no buses from here today.</p>
+            {tomorrowLine}
+          </div>
         ) : (
           <div>
             {allGone && (
@@ -69,6 +79,7 @@ export function BusCard({ title, subtitle, departures, currentIndex, isLoading, 
                 <p className="text-xl font-semibold text-brown m-0">
                   There are no more buses today. The last one has already left.
                 </p>
+                {tomorrowLine}
               </div>
             )}
 

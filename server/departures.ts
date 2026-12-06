@@ -15,6 +15,8 @@ export interface StopDepartures {
   departures: {
     [line: string]: BusDeparture[];
   };
+  /** First page (~12 rows, earliest first) of tomorrow's timetable, for "first bus tomorrow". */
+  tomorrow?: BusDeparture[];
 }
 
 export interface Alert {
@@ -90,6 +92,13 @@ export function normalizeTime(time: string): string | null {
   const minutes = timeToMinutes(time.trim());
   if (minutes === null) return null;
   return `${String(Math.floor(minutes / 60)).padStart(2, '0')}:${String(minutes % 60).padStart(2, '0')}`;
+}
+
+/** The UK calendar date after `today` ("YYYY-MM-DD"). */
+export function nextDateStr(today: string): string {
+  const d = new Date(`${today}T12:00:00Z`);
+  d.setUTCDate(d.getUTCDate() + 1);
+  return d.toISOString().slice(0, 10);
 }
 
 export function todayStr(): string {
@@ -199,6 +208,29 @@ export function nextPageTime(html: string, date: string): string | null {
 const MAX_PAGES = 15; // ~180 departures; a busy stand runs well under that
 const PAGE_DELAY_MS = 300;
 
+async function fetchPage(atcocode: string, date: string, time: string): Promise<Response> {
+  const url = `https://bustimes.org/stops/${atcocode}/departures?date=${date}&time=${encodeURIComponent(time)}`;
+  return fetch(url, {
+    headers: {
+      'User-Agent': 'NWN-Bustimes/1.0',
+      Accept: 'text/html',
+    },
+    signal: AbortSignal.timeout(10_000),
+  });
+}
+
+function dedupe(departures: BusDeparture[]): BusDeparture[] {
+  // bustimes.org sometimes returns duplicate rows with different trip IDs,
+  // and consecutive pages overlap by one row.
+  const seen = new Set<string>();
+  return departures.filter((d) => {
+    const key = `${d.line}|${d.aimed_departure_time}|${d.direction}`;
+    if (seen.has(key)) return false;
+    seen.add(key);
+    return true;
+  });
+}
+
 async function fetchBustimesXhr(atcocode: string): Promise<StopDepartures | null> {
   const today = todayStr();
   const departures: BusDeparture[] = [];
@@ -209,14 +241,7 @@ async function fetchBustimesXhr(atcocode: string): Promise<StopDepartures | null
 
   for (let page = 0; time && page < MAX_PAGES; page++) {
     if (page > 0) await new Promise((resolve) => setTimeout(resolve, PAGE_DELAY_MS));
-    const url = `https://bustimes.org/stops/${atcocode}/departures?date=${today}&time=${encodeURIComponent(time)}`;
-    const res = await fetch(url, {
-      headers: {
-        'User-Agent': 'NWN-Bustimes/1.0',
-        Accept: 'text/html',
-      },
-      signal: AbortSignal.timeout(10_000),
-    });
+    const res = await fetchPage(atcocode, today, time);
 
     if (!res.ok) {
       if (page === 0) return null;
@@ -230,19 +255,26 @@ async function fetchBustimesXhr(atcocode: string): Promise<StopDepartures | null
     time = next && next > time ? next : null; // guard against a link that doesn't advance
   }
 
-  // Deduplicate: bustimes.org sometimes returns duplicate rows with different trip IDs
-  const seen = new Set<string>();
-  const deduped = departures.filter((d) => {
-    const key = `${d.line}|${d.aimed_departure_time}|${d.direction}`;
-    if (seen.has(key)) return false;
-    seen.add(key);
-    return true;
-  });
+  // Tomorrow's first page, so the app can say when the first bus tomorrow is once
+  // today's last has gone. Optional: a failure here must not lose today's data.
+  let tomorrow: BusDeparture[] = [];
+  try {
+    await new Promise((resolve) => setTimeout(resolve, PAGE_DELAY_MS));
+    const tomorrowDate = nextDateStr(today);
+    const res = await fetchPage(atcocode, tomorrowDate, '00:00');
+    if (res.ok) {
+      tomorrow = dedupe(parseDeparturesPage(await res.text(), tomorrowDate))
+        .sort((a, b) => a.aimed_departure_time.localeCompare(b.aimed_departure_time));
+    }
+  } catch (err) {
+    console.warn(`[timetable] Tomorrow's first page failed for ${atcocode}:`, err);
+  }
 
-  if (deduped.length === 0) return null;
+  const deduped = dedupe(departures);
+  if (deduped.length === 0 && tomorrow.length === 0) return null;
 
   const name = STOP_NAMES[atcocode] ?? 'Bus Stop';
-  return { atcocode, name, departures: groupByLine(deduped) };
+  return { atcocode, name, departures: groupByLine(deduped), tomorrow };
 }
 
 // --- Public API ---
@@ -270,12 +302,18 @@ export async function getDepartures(
  * bus today has left", so the model can name the departed last bus instead of
  * telling the user to refresh.
  */
-export function formatStopSummary(stopName: string, serves: string, full: BusDeparture[], upcoming: BusDeparture[]): string {
+export function formatStopSummary(stopName: string, serves: string, full: BusDeparture[], upcoming: BusDeparture[], tomorrow: BusDeparture[] = []): string {
   const header = `${stopName} (${serves})`;
-  if (full.length === 0) return `${header}: No departure data loaded for this stop.`;
+  const first = tomorrow[0];
+  const firstTomorrow = first ? ` The first bus tomorrow is Route ${first.line} at ${first.aimed_departure_time}.` : '';
+  if (full.length === 0) {
+    return first
+      ? `${header}: No buses are scheduled from this stop today.${firstTomorrow}`
+      : `${header}: No departure data loaded for this stop.`;
+  }
   if (upcoming.length === 0) {
     const last = [...full].sort((a, b) => a.aimed_departure_time.localeCompare(b.aimed_departure_time)).at(-1)!;
-    return `${header}: All of today's scheduled buses have already departed. The last one was Route ${last.line} at ${last.aimed_departure_time}.`;
+    return `${header}: All of today's scheduled buses have already departed. The last one was Route ${last.line} at ${last.aimed_departure_time}.${firstTomorrow}`;
   }
 
   const byLine = groupByLine(upcoming);
@@ -296,7 +334,7 @@ export async function getDepartureSummary(): Promise<string> {
   for (const atcocode of ALL_ATCO_CODES) {
     const full = await getDepartures(atcocode, { full: true });
     const upcoming = await getDepartures(atcocode);
-    lines.push(formatStopSummary(full.name, STAND_DESTINATIONS[atcocode] ?? '', Object.values(full.departures).flat(), Object.values(upcoming.departures).flat()));
+    lines.push(formatStopSummary(full.name, STAND_DESTINATIONS[atcocode] ?? '', Object.values(full.departures).flat(), Object.values(upcoming.departures).flat(), full.tomorrow));
   }
   return lines.join('\n\n');
 }

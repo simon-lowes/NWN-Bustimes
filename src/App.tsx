@@ -24,7 +24,7 @@ const PRESETS = [
 
 export default function App() {
   const [targetDestination, setTargetDestination] = useState('Fairstead');
-  const { hunstantonDepartures, kingsLynnDepartures, hunstantonCurrentIndex, kingsLynnCurrentIndex, isLoading, error, lastSync, alerts, refresh } =
+  const { hunstantonDepartures, kingsLynnDepartures, hunstantonCurrentIndex, kingsLynnCurrentIndex, hunstantonFirstTomorrow, kingsLynnFirstTomorrow, isLoading, error, lastSync, alerts, refresh } =
     useBusDepartures(targetDestination);
   const { query, setQuery, aiResponse, isAiLoading, aiError, handleAskQuestion, clearResponse } =
     useAiAssistant();
@@ -86,6 +86,7 @@ export default function App() {
           subtitle="King's Lynn"
           departures={hunstantonDepartures}
           currentIndex={hunstantonCurrentIndex}
+          firstTomorrow={hunstantonFirstTomorrow}
           isLoading={isLoading}
           error={error}
           delay={0.1}
@@ -120,6 +121,7 @@ export default function App() {
           subtitle={targetDestination}
           departures={kingsLynnDepartures}
           currentIndex={kingsLynnCurrentIndex}
+          firstTomorrow={kingsLynnFirstTomorrow}
           isLoading={isLoading}
           error={error}
           delay={0.3}
