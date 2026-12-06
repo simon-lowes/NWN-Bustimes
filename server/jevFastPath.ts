@@ -47,6 +47,23 @@ export function pickDeparture(deps: BusDeparture[], intent: 'next' | 'last', tod
   return pick?.d ?? null;
 }
 
+/** "14:35" -> "2:35 PM", matching the UI and the AI's 12-hour rule. */
+export function to12h(hhmm: string): string {
+  const [h = 0, m = 0] = hhmm.split(':').map(Number);
+  return `${h % 12 || 12}:${String(m).padStart(2, '0')} ${h >= 12 ? 'PM' : 'AM'}`;
+}
+
+/**
+ * Uses the stand's destination label, never the scraped direction text: at
+ * King's Lynn stands loop routes read "King's Lynn" (e.g. the 42 to Fairstead).
+ */
+export function formatFastPathAnswer(stand: string, intent: 'next' | 'last', dep: BusDeparture): string {
+  const label = intent === 'next' ? 'The next scheduled bus' : 'The last scheduled bus today';
+  const serves = STAND_DESTINATIONS[stand];
+  const answer = `${label} from ${STOP_NAMES[stand]} is Bus ${dep.line} at ${to12h(dep.best_departure_estimate || dep.aimed_departure_time)}.`;
+  return serves ? `${answer} This stand has ${serves}.` : answer;
+}
+
 export async function tryJevFastPath(question: string): Promise<AiResponse | null> {
   const key = process.env.TYPESAFE_API_KEY;
   if (!key) return null;
@@ -70,9 +87,7 @@ export async function tryJevFastPath(question: string): Promise<AiResponse | nul
     if (nowMinutes === null) return null;
     const dep = pickDeparture(all, intent, todayStr(), nowMinutes);
     if (!dep) return null; // empty may mean data failed to load: let Gemini handle the wording
-    const t = (dep.best_departure_estimate || dep.aimed_departure_time).padStart(5, '0');
-    const label = intent === 'next' ? 'The next scheduled bus' : 'The last scheduled bus today';
-    return { text: `${label} from ${STOP_NAMES[stand]} is the ${dep.line} to ${dep.direction} at ${t}.`, links: [] };
+    return { text: formatFastPathAnswer(stand, intent, dep), links: [] };
   } catch {
     return null;
   }
