@@ -1,0 +1,25 @@
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { pickDeparture } from './jevFastPath.js';
+import type { BusDeparture } from './departures.js';
+
+const dep = (line: string, time: string, date = '2026-12-06'): BusDeparture => ({
+  line, direction: 'x', aimed_departure_time: time, expected_departure_time: time, best_departure_estimate: time, date,
+});
+const deps = [dep('35', '18:40'), dep('34', '9:05'), dep('36', '22:10'), dep('35', '14:35')];
+
+test('next bus is the earliest one not yet departed', () => {
+  assert.equal(pickDeparture(deps, 'next', '2026-12-06', 14 * 60 + 35)?.aimed_departure_time, '14:35');
+});
+test('last bus is the latest today', () => {
+  assert.equal(pickDeparture(deps, 'last', '2026-12-06', 8 * 60)?.aimed_departure_time, '22:10');
+});
+test('single-digit hours sort numerically, not as text', () => {
+  assert.equal(pickDeparture(deps, 'next', '2026-12-06', 8 * 60)?.aimed_departure_time, '9:05');
+});
+test('returns null after the last bus', () => {
+  assert.equal(pickDeparture(deps, 'next', '2026-12-06', 23 * 60), null);
+});
+test('ignores departures dated another day', () => {
+  assert.equal(pickDeparture([dep('35', '07:00', '2026-12-07')], 'next', '2026-12-06', 0), null);
+});

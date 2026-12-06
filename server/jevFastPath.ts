@@ -2,7 +2,7 @@
 // Jev judges (which stand, which intent); code decides and answers from the timetable.
 // OFF unless TYPESAFE_API_KEY is set. Any failure or low confidence returns null,
 // and the caller falls back to Gemini (today's behaviour).
-import { getDepartures, STOP_NAMES, STAND_DESTINATIONS, type BusDeparture } from './departures.js';
+import { getDepartures, getUKTimeNow, timeToMinutes, todayStr, STOP_NAMES, STAND_DESTINATIONS, type BusDeparture } from './departures.js';
 import type { AiResponse } from './aiService.js';
 
 export const JEV_THRESHOLDS = { stand: 0.85, intent: 0.85 };
@@ -36,12 +36,15 @@ function confident(c: Choice | undefined, min: number): string | null {
   return typeof p === 'number' && p >= min ? c.choice : null;
 }
 
-export function pickDeparture(deps: BusDeparture[], intent: 'next' | 'last', now: Date): BusDeparture | null {
+// Timetable times are bare "HH:MM" strings (UK local), so compare minutes since
+// midnight; `new Date("14:35")` is Invalid Date and silently matched nothing.
+export function pickDeparture(deps: BusDeparture[], intent: 'next' | 'last', today: string, nowMinutes: number): BusDeparture | null {
   const future = deps
-    .filter((d) => new Date(d.best_departure_estimate || d.aimed_departure_time).getTime() >= now.getTime())
-    .sort((a, b) => new Date(a.best_departure_estimate || a.aimed_departure_time).getTime() - new Date(b.best_departure_estimate || b.aimed_departure_time).getTime());
-  if (!future.length) return null;
-  return (intent === 'next' ? future[0] : future[future.length - 1]) ?? null;
+    .map((d) => ({ d, m: timeToMinutes(d.best_departure_estimate || d.aimed_departure_time) }))
+    .filter((x): x is { d: BusDeparture; m: number } => x.m !== null && x.d.date === today && x.m >= nowMinutes)
+    .sort((a, b) => a.m - b.m);
+  const pick = intent === 'next' ? future[0] : future[future.length - 1];
+  return pick?.d ?? null;
 }
 
 export async function tryJevFastPath(question: string): Promise<AiResponse | null> {
@@ -63,10 +66,11 @@ export async function tryJevFastPath(question: string): Promise<AiResponse | nul
     if (intent !== 'next' && intent !== 'last') return null;
     const data = await getDepartures(stand);
     const all = Object.values(data.departures).flat();
-    const dep = pickDeparture(all, intent, new Date());
+    const nowMinutes = timeToMinutes(getUKTimeNow());
+    if (nowMinutes === null) return null;
+    const dep = pickDeparture(all, intent, todayStr(), nowMinutes);
     if (!dep) return null; // empty may mean data failed to load: let Gemini handle the wording
-    const t = new Date(dep.best_departure_estimate || dep.aimed_departure_time)
-      .toLocaleTimeString('en-GB', { hour: '2-digit', minute: '2-digit', timeZone: 'Europe/London' });
+    const t = (dep.best_departure_estimate || dep.aimed_departure_time).padStart(5, '0');
     const label = intent === 'next' ? 'The next scheduled bus' : 'The last scheduled bus today';
     return { text: `${label} from ${STOP_NAMES[stand]} is the ${dep.line} to ${dep.direction} at ${t}.`, links: [] };
   } catch {

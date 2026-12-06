@@ -95,6 +95,6 @@ Built for an elderly relative (83) — clarity and correctness are paramount.
 - Fixed-hour refresh schedule (6/10/14/18) had gaps — expiry-based refresh is more robust
 
 ## CI and Dependabot
-- `smoke-test.yml` runs lint (tsc) and build on every PR.
+- `smoke-test.yml` runs lint (tsc), build and unit tests (`npm test`, `node:test` files in `server/*.test.ts`) on every PR.
 - `dependabot-auto-merge.yml` approves and enables auto-merge for non-major Dependabot bumps. `gh pr merge --auto` needs branch protection on `main` with `smoke` as a required check; without it the step fails with "Protected branch rules not configured" and nothing merges.
 - A Claude-based `claude-review` job used to run in that workflow. It was removed in September 2026 after failing on every PR since July (expired `CLAUDE_CODE_OAUTH_TOKEN`, plus upstream bugs) with nothing depending on it. The `CLAUDE_CODE_OAUTH_TOKEN` secret can be deleted. To bring it back, see https://code.claude.com/docs/en/github-actions.

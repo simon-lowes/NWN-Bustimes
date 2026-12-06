@@ -57,7 +57,7 @@ const TIMETABLE_TTL = 4 * 60 * 60 * 1000; // 4 hours
 
 // --- Helpers ---
 
-function getUKTimeNow(): string {
+export function getUKTimeNow(): string {
   return new Date().toLocaleString('en-GB', {
     timeZone: 'Europe/London',
     hour: '2-digit',
@@ -71,7 +71,7 @@ function getUKTimeNow(): string {
  * Returns null when the string is not a valid time so callers can decide
  * how to treat unparseable values (never compared lexicographically).
  */
-function timeToMinutes(time: string): number | null {
+export function timeToMinutes(time: string): number | null {
   const match = /^(\d{1,2}):(\d{2})$/.exec(time);
   if (!match) return null;
   const hours = Number(match[1]);
@@ -80,7 +80,7 @@ function timeToMinutes(time: string): number | null {
   return hours * 60 + minutes;
 }
 
-function todayStr(): string {
+export function todayStr(): string {
   // Use UK timezone, not UTC — avoids off-by-one during BST (midnight-1am)
   const parts = new Intl.DateTimeFormat('en-CA', { timeZone: 'Europe/London' }).formatToParts(new Date());
   const year = parts.find((p) => p.type === 'year')?.value ?? '2026';
