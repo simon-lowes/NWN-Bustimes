@@ -80,6 +80,17 @@ export function timeToMinutes(time: string): number | null {
   return hours * 60 + minutes;
 }
 
+/**
+ * Normalise a scraped "H:MM"/"HH:MM" time to zero-padded "HH:MM", or null if
+ * invalid. Padding at the scrape boundary keeps every consumer (frontend sort
+ * and "next bus" highlight, AI summary) correct with plain string comparison.
+ */
+export function normalizeTime(time: string): string | null {
+  const minutes = timeToMinutes(time.trim());
+  if (minutes === null) return null;
+  return `${String(Math.floor(minutes / 60)).padStart(2, '0')}:${String(minutes % 60).padStart(2, '0')}`;
+}
+
 export function todayStr(): string {
   // Use UK timezone, not UTC — avoids off-by-one during BST (midnight-1am)
   const parts = new Intl.DateTimeFormat('en-CA', { timeZone: 'Europe/London' }).formatToParts(new Date());
@@ -168,10 +179,9 @@ async function fetchBustimesXhr(atcocode: string): Promise<StopDepartures | null
     const dirCell = $(cells[1]).clone();
     dirCell.find('.vehicle').remove();
     const direction = dirCell.text().trim();
-    const scheduled = $(cells[2]).text().trim();
+    const scheduled = normalizeTime($(cells[2]).text());
 
     if (!line || !scheduled) return;
-    if (!/^\d{1,2}:\d{2}$/.test(scheduled)) return;
 
     departures.push({
       line,
