@@ -30,7 +30,7 @@ Built for an elderly relative (83) — clarity and correctness are paramount.
   - Temperature 0.2 for consistent factual responses; 30s Gemini API timeout
   - Google Maps tool enabled (walking directions); Google Search disabled (was source of hallucinations)
 - `src/services/transportApi.ts` — Thin fetch wrapper for departures + alerts (15s timeout on departures)
-- `src/hooks/useBusDepartures.ts` — On-demand fetch (no polling): fetches on mount/destination change/manual refresh. Tracks individual fetch failures — shows error when ALL fetches fail instead of misleading "no buses".
+- `src/hooks/useBusDepartures.ts` — On-demand fetch (no server polling): fetches on mount/destination change/manual refresh, and when the tab becomes visible with data over 30 min old or from a previous day. The "next bus" index is derived from a local clock that ticks every 30s, so an open page never points at a departed bus. Tracks individual fetch failures — shows error when ALL fetches fail instead of misleading "no buses".
 - `src/hooks/useAiAssistant.ts` — AI chat with AbortController + `clearResponse()` for full state reset
 - `src/components/ErrorBoundary.tsx` — React error boundary
 
