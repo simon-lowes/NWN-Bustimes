@@ -30,3 +30,12 @@ test('stops at the end of the day (link to next date, no time) or with no link',
   assert.equal(nextPageTime(page('', '<p class="next"><a href="?date=2026-12-07">Later</a></p>'), '2026-12-06'), null);
   assert.equal(nextPageTime(page('', ''), '2026-12-06'), null);
 });
+
+import { formatStopSummary } from './departures.js';
+
+test('summary: no data loaded is distinct from all departed', () => {
+  const d = (line: string, t: string) => ({ line, direction: 'x', aimed_departure_time: t, expected_departure_time: t, best_departure_estimate: t, date: '2026-12-06' });
+  assert.match(formatStopSummary('A', 'to KL', [], []), /No departure data loaded/);
+  assert.match(formatStopSummary('A', 'to KL', [d('36', '19:35'), d('34', '20:35')], []), /already departed.*Route 34 at 20:35/);
+  assert.match(formatStopSummary('A', 'to KL', [d('34', '20:35')], [d('34', '20:35')]), /Route 34: 20:35 \(LAST TODAY: 20:35\)/);
+});

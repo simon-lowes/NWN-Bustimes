@@ -266,37 +266,38 @@ export async function getDepartures(
 }
 
 /**
+ * One stop's block in the AI summary. Distinguishes "no data loaded" from "every
+ * bus today has left", so the model can name the departed last bus instead of
+ * telling the user to refresh.
+ */
+export function formatStopSummary(stopName: string, serves: string, full: BusDeparture[], upcoming: BusDeparture[]): string {
+  const header = `${stopName} (${serves})`;
+  if (full.length === 0) return `${header}: No departure data loaded for this stop.`;
+  if (upcoming.length === 0) {
+    const last = [...full].sort((a, b) => a.aimed_departure_time.localeCompare(b.aimed_departure_time)).at(-1)!;
+    return `${header}: All of today's scheduled buses have already departed. The last one was Route ${last.line} at ${last.aimed_departure_time}.`;
+  }
+
+  const byLine = groupByLine(upcoming);
+  const depStrings: string[] = [];
+  for (const [line, deps] of Object.entries(byLine)) {
+    const times = [...new Set(deps.map((d) => d.aimed_departure_time))].sort();
+    depStrings.push(`  Route ${line}: ${times.join(', ')} (LAST TODAY: ${times[times.length - 1]})`);
+  }
+  return `${header}:\n${depStrings.join('\n')}`;
+}
+
+/**
  * Build a plain-text summary of current departures for all stops.
  * Used to ground the AI assistant in real timetable data.
  */
 export async function getDepartureSummary(): Promise<string> {
   const lines: string[] = [];
-
   for (const atcocode of ALL_ATCO_CODES) {
-    const data = await getDepartures(atcocode);
-    const stopName = data.name;
-    const serves = STAND_DESTINATIONS[atcocode] ?? '';
-    const allDeps = Object.entries(data.departures);
-
-    if (allDeps.length === 0) {
-      lines.push(`${stopName} (${serves}): No upcoming departures found.`);
-      continue;
-    }
-
-    const depStrings: string[] = [];
-    for (const [line, deps] of allDeps) {
-      const seen = new Set<string>();
-      const times: string[] = [];
-      for (const d of deps) {
-        if (seen.has(d.aimed_departure_time)) continue;
-        seen.add(d.aimed_departure_time);
-        times.push(d.aimed_departure_time);
-      }
-      depStrings.push(`  Route ${line}: ${times.join(', ')} (LAST: ${times[times.length - 1]})`);
-    }
-    lines.push(`${stopName} (${serves}):\n${depStrings.join('\n')}`);
+    const full = await getDepartures(atcocode, { full: true });
+    const upcoming = await getDepartures(atcocode);
+    lines.push(formatStopSummary(full.name, STAND_DESTINATIONS[atcocode] ?? '', Object.values(full.departures).flat(), Object.values(upcoming.departures).flat()));
   }
-
   return lines.join('\n\n');
 }
 
