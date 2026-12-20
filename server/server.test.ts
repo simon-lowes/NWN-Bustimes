@@ -1,0 +1,212 @@
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import http from 'node:http';
+import type { AddressInfo } from 'node:net';
+import { createApp, parsePositiveInt, parseTrustProxyHops } from '../server.js';
+import type { CreateAppOptions } from '../server.js';
+
+async function withServer(
+  options: CreateAppOptions,
+  fn: (baseUrl: string) => Promise<void>
+): Promise<void> {
+  const app = createApp(options);
+  const server = http.createServer(app);
+  await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+  const { port } = server.address() as AddressInfo;
+  try {
+    await fn(`http://127.0.0.1:${port}`);
+  } finally {
+    await new Promise<void>((resolve, reject) =>
+      server.close((err) => (err ? reject(err) : resolve()))
+    );
+  }
+}
+
+test('parseTrustProxyHops defaults to 2 and rejects invalid or out-of-range values', () => {
+  assert.equal(parseTrustProxyHops(undefined), 2);
+  assert.equal(parseTrustProxyHops(''), 2);
+  assert.equal(parseTrustProxyHops('   '), 2);
+  assert.equal(parseTrustProxyHops('0'), 0);
+  assert.equal(parseTrustProxyHops('1'), 1);
+  assert.equal(parseTrustProxyHops('2'), 2);
+  assert.equal(parseTrustProxyHops(' 3 '), 3);
+  assert.equal(parseTrustProxyHops('-1'), 2);
+  assert.equal(parseTrustProxyHops('abc'), 2);
+  assert.equal(parseTrustProxyHops('2hops'), 2);
+  assert.equal(parseTrustProxyHops('99'), 2);
+});
+
+test('parsePositiveInt validates positive integers and falls back safely', () => {
+  assert.equal(parsePositiveInt(undefined, 500, 'AI_GLOBAL_DAILY_LIMIT'), 500);
+  assert.equal(parsePositiveInt('', 500, 'AI_GLOBAL_DAILY_LIMIT'), 500);
+  assert.equal(parsePositiveInt('250', 500, 'AI_GLOBAL_DAILY_LIMIT'), 250);
+  assert.equal(parsePositiveInt('0', 500, 'AI_GLOBAL_DAILY_LIMIT'), 500);
+  assert.equal(parsePositiveInt('-10', 500, 'AI_GLOBAL_DAILY_LIMIT'), 500);
+  assert.equal(parsePositiveInt('12.5', 500, 'AI_GLOBAL_DAILY_LIMIT'), 500);
+  assert.equal(parsePositiveInt('abc', 500, 'AI_GLOBAL_DAILY_LIMIT'), 500);
+});
+
+test('removed /api/bustimes/* proxy returns 404 JSON instead of proxying upstream HTML', async () => {
+  await withServer({}, async (baseUrl) => {
+    for (const target of ['/api/bustimes/stops/2900H5315', '/api/bustimes/services/36']) {
+      const res = await fetch(`${baseUrl}${target}`);
+      assert.equal(res.status, 404, `expected 404 for ${target}`);
+      assert.match(res.headers.get('content-type') ?? '', /application\/json/);
+      assert.equal(res.headers.get('cache-control'), 'no-store');
+      const body = (await res.json()) as { error?: string };
+      assert.deepEqual(body, { error: 'Not found' });
+    }
+  });
+});
+
+test('malformed JSON body returns clean 400 JSON with no stack trace', async () => {
+  await withServer({}, async (baseUrl) => {
+    const res = await fetch(`${baseUrl}/api/ai/ask`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: '{"question": "next bus"',
+    });
+    assert.equal(res.status, 400);
+    assert.match(res.headers.get('content-type') ?? '', /application\/json/);
+    const rawText = await res.text();
+    assert.doesNotMatch(rawText, /SyntaxError|node_modules|server\.ts|\n\s+at\s/);
+    assert.deepEqual(JSON.parse(rawText), { error: 'Invalid JSON body' });
+  });
+});
+
+test('oversized JSON body returns clean 413 JSON with no stack trace', async () => {
+  await withServer({}, async (baseUrl) => {
+    const huge = JSON.stringify({ question: 'a'.repeat(20_000) });
+    const res = await fetch(`${baseUrl}/api/ai/ask`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: huge,
+    });
+    assert.equal(res.status, 413);
+    assert.match(res.headers.get('content-type') ?? '', /application\/json/);
+    const rawText = await res.text();
+    assert.doesNotMatch(rawText, /PayloadTooLargeError|node_modules|server\.ts|\n\s+at\s/);
+    assert.deepEqual(JSON.parse(rawText), { error: 'Request payload too large' });
+  });
+});
+
+test('unexpected server errors return clean 500 JSON with no stack trace or path leak', async () => {
+  await withServer({ distPath: '/nonexistent-nwn-dist-path' }, async (baseUrl) => {
+    const res = await fetch(`${baseUrl}/missing-spa-route`);
+    assert.equal(res.status, 500);
+    assert.match(res.headers.get('content-type') ?? '', /application\/json/);
+    const rawText = await res.text();
+    assert.doesNotMatch(rawText, /ENOENT|nonexistent-nwn-dist-path|node_modules|\n\s+at\s/);
+    assert.deepEqual(JSON.parse(rawText), { error: 'Internal server error' });
+  });
+});
+
+test('trust proxy 2-hop topology isolates per-IP AI rate limit per real client behind Cloudflare', async () => {
+  let calls = 0;
+  await withServer(
+    {
+      trustProxyHops: 2,
+      aiPerIpLimit: 2,
+      aiGlobalDailyLimit: 50,
+      askAi: async () => {
+        calls++;
+        return { text: 'ok' };
+      },
+    },
+    async (baseUrl) => {
+      const sendFrom = (clientIp: string, cfEdgeIp = '172.70.0.1') =>
+        fetch(`${baseUrl}/api/ai/ask`, {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            'X-Forwarded-For': `${clientIp}, ${cfEdgeIp}`,
+          },
+          body: JSON.stringify({ question: 'Next bus?' }),
+        });
+
+      // Client A uses its 2 allowed requests per minute
+      assert.equal((await sendFrom('198.51.100.10')).status, 200);
+      assert.equal((await sendFrom('198.51.100.10')).status, 200);
+      // 3rd request from Client A is rate-limited
+      assert.equal((await sendFrom('198.51.100.10')).status, 429);
+
+      // Client B sharing the exact same Cloudflare edge IP still succeeds
+      assert.equal((await sendFrom('198.51.100.20')).status, 200);
+      assert.equal(calls, 3);
+    }
+  );
+});
+
+test('global AI daily limit caps distributed requests across distinct IPs', async () => {
+  let calls = 0;
+  await withServer(
+    {
+      trustProxyHops: 2,
+      aiPerIpLimit: 10,
+      aiGlobalDailyLimit: 3,
+      askAi: async () => {
+        calls++;
+        return { text: 'ok' };
+      },
+    },
+    async (baseUrl) => {
+      const sendFrom = (clientIp: string) =>
+        fetch(`${baseUrl}/api/ai/ask`, {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            'X-Forwarded-For': `${clientIp}, 172.70.0.1`,
+          },
+          body: JSON.stringify({ question: 'Next bus?' }),
+        });
+
+      assert.equal((await sendFrom('198.51.100.1')).status, 200);
+      assert.equal((await sendFrom('198.51.100.2')).status, 200);
+      assert.equal((await sendFrom('198.51.100.3')).status, 200);
+
+      // 4th request from a new IP hits the global daily cap
+      const blocked = await sendFrom('198.51.100.4');
+      assert.equal(blocked.status, 429);
+      const body = (await blocked.json()) as { error?: string };
+      assert.match(body.error ?? '', /Daily AI assistant limit reached/);
+      assert.equal(calls, 3);
+    }
+  );
+});
+
+test('per-IP limiter blocks an abusive client before it can exhaust the global AI cap', async () => {
+  let calls = 0;
+  await withServer(
+    {
+      trustProxyHops: 2,
+      aiPerIpLimit: 1,
+      aiGlobalDailyLimit: 2,
+      askAi: async () => {
+        calls++;
+        return { text: 'ok' };
+      },
+    },
+    async (baseUrl) => {
+      const sendFrom = (clientIp: string) =>
+        fetch(`${baseUrl}/api/ai/ask`, {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            'X-Forwarded-For': `${clientIp}, 172.70.0.1`,
+          },
+          body: JSON.stringify({ question: 'Next bus?' }),
+        });
+
+      // Abusive client A gets 1 through, then blocked repeatedly by per-IP limiter
+      assert.equal((await sendFrom('198.51.100.50')).status, 200);
+      assert.equal((await sendFrom('198.51.100.50')).status, 429);
+      assert.equal((await sendFrom('198.51.100.50')).status, 429);
+
+      // Client B still has remaining global quota (1 of 2 used)
+      assert.equal((await sendFrom('198.51.100.51')).status, 200);
+      // Now global cap (2) is reached, so Client C is blocked
+      assert.equal((await sendFrom('198.51.100.52')).status, 429);
+      assert.equal(calls, 2);
+    }
+  );
+});
