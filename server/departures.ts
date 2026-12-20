@@ -60,12 +60,12 @@ const TIMETABLE_TTL = 4 * 60 * 60 * 1000; // 4 hours
 
 // --- Helpers ---
 
-export function getUKTimeNow(): string {
-  return new Date().toLocaleString('en-GB', {
+export function getUKTimeNow(now: Date = new Date()): string {
+  return now.toLocaleString('en-GB', {
     timeZone: 'Europe/London',
     hour: '2-digit',
     minute: '2-digit',
-    hour12: false,
+    hourCycle: 'h23',
   });
 }
 
@@ -101,9 +101,9 @@ export function nextDateStr(today: string): string {
   return d.toISOString().slice(0, 10);
 }
 
-export function todayStr(): string {
+export function todayStr(now: Date = new Date()): string {
   // Use UK timezone, not UTC — avoids off-by-one during BST (midnight-1am)
-  const parts = new Intl.DateTimeFormat('en-CA', { timeZone: 'Europe/London' }).formatToParts(new Date());
+  const parts = new Intl.DateTimeFormat('en-CA', { timeZone: 'Europe/London' }).formatToParts(now);
   const year = parts.find((p) => p.type === 'year')?.value ?? '2026';
   const month = parts.find((p) => p.type === 'month')?.value ?? '01';
   const day = parts.find((p) => p.type === 'day')?.value ?? '01';
@@ -113,7 +113,7 @@ export function todayStr(): string {
 function groupByLine(departures: BusDeparture[]): Record<string, BusDeparture[]> {
   const grouped: Record<string, BusDeparture[]> = {};
   for (const dep of departures) {
-    const bucket = grouped[dep.line];
+    const bucket = Object.hasOwn(grouped, dep.line) ? grouped[dep.line] : undefined;
     if (bucket) {
       bucket.push(dep);
     } else {
@@ -131,9 +131,9 @@ function groupByLine(departures: BusDeparture[]): Record<string, BusDeparture[]>
  * dated a past day — e.g. yesterday's data still cached across midnight — are
  * always discarded so already-departed buses are never shown as upcoming.
  */
-function filterPastDepartures(stop: StopDepartures): StopDepartures {
-  const today = todayStr();
-  const nowMinutes = timeToMinutes(getUKTimeNow());
+function filterPastDepartures(stop: StopDepartures, now: Date = new Date()): StopDepartures {
+  const today = todayStr(now);
+  const nowMinutes = timeToMinutes(getUKTimeNow(now));
   const filtered: Record<string, BusDeparture[]> = {};
 
   for (const [line, deps] of Object.entries(stop.departures)) {
@@ -231,8 +231,28 @@ function dedupe(departures: BusDeparture[]): BusDeparture[] {
   });
 }
 
-async function fetchBustimesXhr(atcocode: string): Promise<StopDepartures | null> {
-  const today = todayStr();
+export interface ScrapeResult {
+  data: StopDepartures;
+  scrapedDate: string;
+}
+
+export interface FetchDeps {
+  fetchPage?: (atcocode: string, date: string, time: string) => Promise<Response>;
+  now?: () => Date;
+  pageDelayMs?: number;
+}
+
+export async function fetchBustimesXhr(
+  atcocode: string,
+  deps: FetchDeps = {},
+): Promise<ScrapeResult | null> {
+  const getNow = deps.now ?? (() => new Date());
+  const doFetchPage = deps.fetchPage ?? fetchPage;
+  const pageDelayMs = deps.pageDelayMs ?? PAGE_DELAY_MS;
+
+  // Capture UK date at scrape start — this is the exact table date requested from
+  // bustimes.org and stamped onto every row, even if scraping finishes after midnight.
+  const scrapedDate = todayStr(getNow());
   const departures: BusDeparture[] = [];
   // Start at midnight and follow "Later" links so the cache holds the whole day.
   // Only the first page used to be read, so "last bus today" was really the
@@ -240,8 +260,10 @@ async function fetchBustimesXhr(atcocode: string): Promise<StopDepartures | null
   let time: string | null = '00:00';
 
   for (let page = 0; time && page < MAX_PAGES; page++) {
-    if (page > 0) await new Promise((resolve) => setTimeout(resolve, PAGE_DELAY_MS));
-    const res = await fetchPage(atcocode, today, time);
+    if (page > 0 && pageDelayMs > 0) {
+      await new Promise((resolve) => setTimeout(resolve, pageDelayMs));
+    }
+    const res = await doFetchPage(atcocode, scrapedDate, time);
 
     if (!res.ok) {
       if (page === 0) return null;
@@ -250,8 +272,8 @@ async function fetchBustimesXhr(atcocode: string): Promise<StopDepartures | null
     }
 
     const html = await res.text();
-    departures.push(...parseDeparturesPage(html, today));
-    const next = nextPageTime(html, today);
+    departures.push(...parseDeparturesPage(html, scrapedDate));
+    const next = nextPageTime(html, scrapedDate);
     time = next && next > time ? next : null; // guard against a link that doesn't advance
   }
 
@@ -259,9 +281,11 @@ async function fetchBustimesXhr(atcocode: string): Promise<StopDepartures | null
   // today's last has gone. Optional: a failure here must not lose today's data.
   let tomorrow: BusDeparture[] = [];
   try {
-    await new Promise((resolve) => setTimeout(resolve, PAGE_DELAY_MS));
-    const tomorrowDate = nextDateStr(today);
-    const res = await fetchPage(atcocode, tomorrowDate, '00:00');
+    if (pageDelayMs > 0) {
+      await new Promise((resolve) => setTimeout(resolve, pageDelayMs));
+    }
+    const tomorrowDate = nextDateStr(scrapedDate);
+    const res = await doFetchPage(atcocode, tomorrowDate, '00:00');
     if (res.ok) {
       tomorrow = dedupe(parseDeparturesPage(await res.text(), tomorrowDate))
         .sort((a, b) => a.aimed_departure_time.localeCompare(b.aimed_departure_time));
@@ -271,30 +295,110 @@ async function fetchBustimesXhr(atcocode: string): Promise<StopDepartures | null
   }
 
   const deduped = dedupe(departures);
-  if (deduped.length === 0 && tomorrow.length === 0) return null;
-
+  // A valid HTTP 200 with 0 departures (e.g. a no-service holiday) is an explicit
+  // empty-day timetable, not a scrape failure — cache it rather than re-scraping.
   const name = STOP_NAMES[atcocode] ?? 'Bus Stop';
-  return { atcocode, name, departures: groupByLine(deduped), tomorrow };
+  return {
+    data: { atcocode, name, departures: groupByLine(deduped), tomorrow },
+    scrapedDate,
+  };
+}
+
+// --- Per-Stop Failure Backoff ---
+
+export const FAILURE_BACKOFF_MS = [
+  2 * 60 * 1000,   // 1st failure: 2 minutes
+  5 * 60 * 1000,   // 2nd failure: 5 minutes
+  15 * 60 * 1000,  // 3rd failure: 15 minutes
+  30 * 60 * 1000,  // 4th+ failure: 30 minutes (cap)
+] as const;
+
+export interface StopFailureState {
+  consecutiveFailures: number;
+  nextRetryAt: number;
+}
+
+const stopFailureState = new Map<string, StopFailureState>();
+
+export function getBackoffDelayMs(consecutiveFailures: number): number {
+  const idx = Math.max(0, Math.min(consecutiveFailures - 1, FAILURE_BACKOFF_MS.length - 1));
+  return FAILURE_BACKOFF_MS[idx]!;
+}
+
+function isStopEligibleForRetry(atcocode: string, nowMs: number): boolean {
+  const failure = stopFailureState.get(atcocode);
+  return !failure || nowMs >= failure.nextRetryAt;
+}
+
+function recordStopFailure(atcocode: string, nowMs: number): StopFailureState {
+  const prev = stopFailureState.get(atcocode);
+  const consecutiveFailures = (prev?.consecutiveFailures ?? 0) + 1;
+  const delayMs = getBackoffDelayMs(consecutiveFailures);
+  const next: StopFailureState = { consecutiveFailures, nextRetryAt: nowMs + delayMs };
+  stopFailureState.set(atcocode, next);
+  return next;
+}
+
+/**
+ * Return only the stops whose cache entry is missing, expired, or from another UK day
+ * AND whose per-stop failure backoff window has elapsed.
+ */
+export function getStopsDueForRefresh(now: Date = new Date()): string[] {
+  const nowMs = now.getTime();
+  const today = todayStr(now);
+  return ALL_ATCO_CODES.filter((code) => {
+    const entry = timetableCache.get(code);
+    const needsRefresh = !entry || entry.expires <= nowMs || entry.date !== today;
+    return needsRefresh && isStopEligibleForRetry(code, nowMs);
+  });
 }
 
 // --- Public API ---
+
+let backgroundJobsStarted = false;
 
 /**
  * Get departures for a stop. Timetable only.
  */
 export async function getDepartures(
   atcocode: string,
-  options?: { full?: boolean },
+  options?: { full?: boolean; now?: Date },
 ): Promise<StopDepartures> {
   const name = STOP_NAMES[atcocode] ?? 'Bus Stop';
   const empty: StopDepartures = { atcocode, name, departures: {} };
+  const now = options?.now ?? new Date();
+  const today = todayStr(now);
 
   const timetableEntry = timetableCache.get(atcocode);
-  // Serve stale data rather than empty — expired timetable data is better than no data.
-  // Cache refresh will replace it when it succeeds.
-  const base: StopDepartures = timetableEntry ? timetableEntry.data : empty;
+  if (!timetableEntry) return empty;
 
-  return options?.full ? base : filterPastDepartures(base);
+  // Never serve yesterday's (or another day's) cached timetable after UK midnight
+  // rollover — even when full=true. Same-day expired entries remain usable while a
+  // refresh runs because a day's scheduled timetable does not change mid-day.
+  if (timetableEntry.date !== today) {
+    if (backgroundJobsStarted && isStopEligibleForRetry(atcocode, now.getTime())) {
+      void refreshTimetableCache({ codes: [atcocode] });
+    }
+    return empty;
+  }
+
+  if (options?.full) {
+    const departures: Record<string, BusDeparture[]> = {};
+    for (const [line, deps] of Object.entries(timetableEntry.data.departures)) {
+      const valid = deps.filter((dep) => dep.date >= today);
+      if (valid.length > 0) {
+        departures[line] = valid;
+      }
+    }
+    const tomorrow = timetableEntry.data.tomorrow?.filter((dep) => dep.date > today);
+    return {
+      ...timetableEntry.data,
+      departures,
+      ...(tomorrow !== undefined ? { tomorrow } : {}),
+    };
+  }
+
+  return filterPastDepartures(timetableEntry.data, now);
 }
 
 /**
@@ -302,21 +406,39 @@ export async function getDepartures(
  * bus today has left", so the model can name the departed last bus instead of
  * telling the user to refresh.
  */
-export function formatStopSummary(stopName: string, serves: string, full: BusDeparture[], upcoming: BusDeparture[], tomorrow: BusDeparture[] = []): string {
+export function formatStopSummary(
+  stopName: string,
+  serves: string,
+  full: BusDeparture[],
+  upcoming: BusDeparture[],
+  tomorrow: BusDeparture[] = [],
+  today?: string,
+): string {
   const header = `${stopName} (${serves})`;
-  const first = tomorrow[0];
+  const todayFull = today ? full.filter((d) => d.date === today) : full;
+  const todayUpcoming = today ? upcoming.filter((d) => d.date >= today) : upcoming;
+  const validTomorrow = today ? tomorrow.filter((d) => d.date > today) : tomorrow;
+
+  // If stale departures from a prior day were supplied (e.g. just after midnight
+  // before today's timetable is cached), do not report that all of today's buses
+  // have already departed or label today's buses as "tomorrow".
+  if (today && full.length > 0 && todayFull.length === 0) {
+    return `${header}: No departure data loaded for this stop.`;
+  }
+
+  const first = validTomorrow[0];
   const firstTomorrow = first ? ` The first bus tomorrow is Route ${first.line} at ${first.aimed_departure_time}.` : '';
-  if (full.length === 0) {
+  if (todayFull.length === 0) {
     return first
       ? `${header}: No buses are scheduled from this stop today.${firstTomorrow}`
       : `${header}: No departure data loaded for this stop.`;
   }
-  if (upcoming.length === 0) {
-    const last = [...full].sort((a, b) => a.aimed_departure_time.localeCompare(b.aimed_departure_time)).at(-1)!;
+  if (todayUpcoming.length === 0) {
+    const last = [...todayFull].sort((a, b) => a.aimed_departure_time.localeCompare(b.aimed_departure_time)).at(-1)!;
     return `${header}: All of today's scheduled buses have already departed. The last one was Route ${last.line} at ${last.aimed_departure_time}.${firstTomorrow}`;
   }
 
-  const byLine = groupByLine(upcoming);
+  const byLine = groupByLine(todayUpcoming);
   const depStrings: string[] = [];
   for (const [line, deps] of Object.entries(byLine)) {
     const times = [...new Set(deps.map((d) => d.aimed_departure_time))].sort();
@@ -329,12 +451,22 @@ export function formatStopSummary(stopName: string, serves: string, full: BusDep
  * Build a plain-text summary of current departures for all stops.
  * Used to ground the AI assistant in real timetable data.
  */
-export async function getDepartureSummary(): Promise<string> {
+export async function getDepartureSummary(now: Date = new Date()): Promise<string> {
+  const today = todayStr(now);
   const lines: string[] = [];
   for (const atcocode of ALL_ATCO_CODES) {
-    const full = await getDepartures(atcocode, { full: true });
-    const upcoming = await getDepartures(atcocode);
-    lines.push(formatStopSummary(full.name, STAND_DESTINATIONS[atcocode] ?? '', Object.values(full.departures).flat(), Object.values(upcoming.departures).flat(), full.tomorrow));
+    const full = await getDepartures(atcocode, { full: true, now });
+    const upcoming = await getDepartures(atcocode, { now });
+    lines.push(
+      formatStopSummary(
+        full.name,
+        STAND_DESTINATIONS[atcocode] ?? '',
+        Object.values(full.departures).flat(),
+        Object.values(upcoming.departures).flat(),
+        full.tomorrow,
+        today,
+      ),
+    );
   }
   return lines.join('\n\n');
 }
@@ -350,47 +482,68 @@ export function getAlerts(): Alert[] {
 
 // --- Background Jobs ---
 
+export interface RefreshOptions {
+  codes?: string[];
+  fetchStop?: (atcocode: string) => Promise<ScrapeResult | null>;
+  now?: () => Date;
+  interStopDelayMs?: number;
+}
+
 let refreshInFlight = false;
 
-async function refreshTimetableCache(): Promise<void> {
+export async function refreshTimetableCache(options: RefreshOptions = {}): Promise<number> {
+  const codes = options.codes ?? ALL_ATCO_CODES;
+  if (codes.length === 0) return 0;
   // A whole-day scrape takes longer than the 60s expiry check; never overlap runs.
-  if (refreshInFlight) return;
+  if (refreshInFlight) return 0;
   refreshInFlight = true;
   try {
-    await doRefreshTimetableCache();
+    return await doRefreshTimetableCache(codes, options);
   } finally {
     refreshInFlight = false;
   }
 }
 
-async function doRefreshTimetableCache(): Promise<void> {
-  console.log('[timetable] Refreshing timetable cache for all stops...');
+async function doRefreshTimetableCache(codes: string[], options: RefreshOptions): Promise<number> {
+  const getNow = options.now ?? (() => new Date());
+  const fetchStop = options.fetchStop ?? ((code: string) => fetchBustimesXhr(code, { now: getNow }));
+  const interStopDelayMs = options.interStopDelayMs ?? 2_000;
+
+  console.log(`[timetable] Refreshing timetable cache for ${codes.length}/${ALL_ATCO_CODES.length} stops...`);
   let populated = 0;
 
-  for (const atcocode of ALL_ATCO_CODES) {
+  for (let i = 0; i < codes.length; i++) {
+    const atcocode = codes[i]!;
     try {
-      const result = await fetchBustimesXhr(atcocode);
+      const result = await fetchStop(atcocode);
+      const nowMs = getNow().getTime();
       if (result) {
-        timetableCache.set(atcocode, { data: result, expires: Date.now() + TIMETABLE_TTL, date: todayStr() });
+        timetableCache.set(atcocode, {
+          data: result.data,
+          expires: nowMs + TIMETABLE_TTL,
+          date: result.scrapedDate,
+        });
+        stopFailureState.delete(atcocode);
         populated++;
+      } else {
+        const state = recordStopFailure(atcocode, nowMs);
+        const waitMin = Math.round((state.nextRetryAt - nowMs) / 60_000);
+        console.warn(`[timetable] Empty/error response for ${atcocode} (failure #${state.consecutiveFailures}; next retry in ${waitMin}m)`);
       }
-      await new Promise((resolve) => setTimeout(resolve, 2_000));
     } catch (err) {
-      console.warn(`[timetable] Failed for ${atcocode}:`, err);
+      const nowMs = getNow().getTime();
+      const state = recordStopFailure(atcocode, nowMs);
+      const waitMin = Math.round((state.nextRetryAt - nowMs) / 60_000);
+      console.warn(`[timetable] Failed for ${atcocode} (failure #${state.consecutiveFailures}; next retry in ${waitMin}m):`, err);
+    }
+
+    if (i < codes.length - 1 && interStopDelayMs > 0) {
+      await new Promise((resolve) => setTimeout(resolve, interStopDelayMs));
     }
   }
 
-  console.log(`[timetable] Cache populated for ${populated}/${ALL_ATCO_CODES.length} stops`);
-}
-
-function getUKHour(): number {
-  const ukTime = new Date().toLocaleString('en-GB', { timeZone: 'Europe/London', hour: 'numeric', hour12: false });
-  return parseInt(ukTime, 10);
-}
-
-function getUKMinute(): number {
-  const ukTime = new Date().toLocaleString('en-GB', { timeZone: 'Europe/London', minute: 'numeric' });
-  return parseInt(ukTime, 10);
+  console.log(`[timetable] Cache populated for ${populated}/${codes.length} requested stops`);
+  return populated;
 }
 
 /**
@@ -400,23 +553,38 @@ function getUKMinute(): number {
  * Will be re-enabled when a reliable confirmation method is found.
  */
 export async function startBackgroundJobs(): Promise<void> {
+  backgroundJobsStarted = true;
   await refreshTimetableCache();
 
-  // Refresh when any cache entry has expired, checked every 60s
+  // Refresh only stops that are missing, expired, or from a prior UK day (with per-stop backoff)
   setInterval(() => {
-    const now = Date.now();
-    const today = todayStr();
-    const anyExpired = ALL_ATCO_CODES.some((code) => {
-      const entry = timetableCache.get(code);
-      return !entry || entry.expires <= now || entry.date !== today;
-    });
-    if (anyExpired) {
-      void refreshTimetableCache();
+    const dueCodes = getStopsDueForRefresh();
+    if (dueCodes.length > 0) {
+      void refreshTimetableCache({ codes: dueCodes });
     }
   }, 60_000);
 
   console.log('[background] Timetable-only background jobs started');
 }
+
+/** Test-only helpers for inspecting and resetting module cache/backoff state. */
+export const _testUtils = {
+  reset(): void {
+    timetableCache.clear();
+    stopFailureState.clear();
+    refreshInFlight = false;
+    backgroundJobsStarted = false;
+  },
+  setCacheEntry(atcocode: string, entry: CacheEntry): void {
+    timetableCache.set(atcocode, entry);
+  },
+  getCacheEntry(atcocode: string): CacheEntry | undefined {
+    return timetableCache.get(atcocode);
+  },
+  getFailureState(atcocode: string): StopFailureState | undefined {
+    return stopFailureState.get(atcocode);
+  },
+};
 
 // =============================================================================
 // DISABLED: Live data sources and alert detection
