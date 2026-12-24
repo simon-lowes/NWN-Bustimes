@@ -249,7 +249,10 @@ test('malformed URLs are a 400, not a 500', async () => {
   });
 });
 
-/** Send AI requests the way production receives them: visitor IP, then Cloudflare edge IP. */
+/**
+ * Ask without Cloudflare's CF-Connecting-IP, so visitors are told apart by X-Forwarded-For.
+ * For what production sends, use askInProduction().
+ */
 function askFrom(baseUrl: string, clientIp: string, body: unknown = { question: 'Next bus?' }, signal?: AbortSignal) {
   return fetch(`${baseUrl}/api/ai/ask`, {
     method: 'POST',
@@ -358,8 +361,8 @@ test('AI_VISITOR_DAILY_LIMIT sets the visitor daily limit', async () => {
 });
 
 /**
- * Headers as they reach Express in production: X-Forwarded-For holds the same internal
- * address for everyone, so only CF-Connecting-IP differs between visitors.
+ * Headers as they most likely reach Express in production: X-Forwarded-For holds the same
+ * internal address for everyone, so only CF-Connecting-IP differs between visitors.
  */
 function productionHeaders(visitorIp: string): Record<string, string> {
   return { 'X-Forwarded-For': '10.0.0.2', 'CF-Connecting-IP': visitorIp };
@@ -427,3 +430,21 @@ test('a malformed visitor address does not get its own daily limit', async () =>
     }
   );
 });
+
+for (const [name, limits] of [
+  ['visitor', { aiVisitorDailyLimit: 1, aiGlobalDailyLimit: 50 }],
+  ['shared', { aiVisitorDailyLimit: 50, aiGlobalDailyLimit: 1 }],
+] as const) {
+  test(`the ${name} daily AI limit starts again at midnight in the UK`, async (t) => {
+    t.mock.timers.enable({ apis: ['Date'], now: Date.parse('2026-07-01T23:58:00+01:00') });
+    const options = { trustProxyHops: 2, aiPerIpLimit: 50, ...limits, askAi: async () => ({ text: 'ok' }) };
+    await withServer(options, async (baseUrl) => {
+      assert.equal((await askInProduction(baseUrl, '198.51.100.1')).status, 200);
+      assert.equal((await askInProduction(baseUrl, '198.51.100.1')).status, 429);
+      // In UTC it is still 1 July, so this also checks that the day is the UK's
+      t.mock.timers.setTime(Date.parse('2026-07-02T00:01:00+01:00'));
+      assert.equal((await askInProduction(baseUrl, '198.51.100.1')).status, 200);
+      assert.equal((await askInProduction(baseUrl, '198.51.100.1')).status, 429);
+    });
+  });
+}

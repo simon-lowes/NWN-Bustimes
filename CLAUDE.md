@@ -57,8 +57,8 @@ Built for an elderly relative (83) — clarity and correctness are paramount.
   - `GEMINI_API_KEY` — Google Gemini API key (restricted to Generative Language API)
   - `PORT=3001`
   - `TRUST_PROXY_HOPS=2` (optional, default `2` for Cloudflare → Traefik). Rate limits only use this when Cloudflare's `CF-Connecting-IP` header is missing.
-  - `AI_VISITOR_DAILY_LIMIT=50` (optional, default `50` valid AI requests per 24h per visitor; people on the same connection share it)
-  - `AI_GLOBAL_DAILY_LIMIT=500` (optional, default `500` requests per 24h globally)
+  - `AI_VISITOR_DAILY_LIMIT=50` (optional, default `50` valid AI requests per visitor per day; people on the same connection share it). Both daily limits start again at midnight UK time.
+  - `AI_GLOBAL_DAILY_LIMIT=500` (optional, default `500` requests per day for all visitors together)
 - **DNS:** Cloudflare A record → `<VPS_IP>`, orange cloud proxied
 - **SSL:** Traefik handles origin cert, Cloudflare handles edge
 - **Docker Swarm:** If a host reboot ever leaves `sudo docker service ls` showing `0/1` everywhere, check Swarm lock/service status in private ops notes.
@@ -104,7 +104,8 @@ Built for an elderly relative (83) — clarity and correctness are paramount.
 
 ### 24 December 2026
 - On the live site `req.ip` was the same for every visitor (two separate networks counted down one `ratelimit-remaining`), most likely because Traefik replaces Cloudflare's `X-Forwarded-For` with an internal address. All the "per IP" limits were really one counter for the whole site, so one person could lock everyone out. Rate limits now tell visitors apart by Cloudflare's `CF-Connecting-IP` (`visitorKey()` in `server.ts`); use it for any new limiter.
-- To check this on the live site, run `curl -sI https://bustimes.simonlowes.cloud/api/alerts | grep -i ratelimit-remaining` on home Wi-Fi and then on mobile data, within a minute. The second must start at 299.
+- That header can only be trusted on requests that came through Cloudflare: anyone who can reach the server directly can send any value and avoid every per-visitor limit. Keep Cloudflare's "Remove visitor IP headers" setting off, or everyone shares one counter again.
+- To check this on the live site, run `curl -sI https://bustimes.simonlowes.cloud/api/alerts | grep -i ratelimit-remaining` on home Wi-Fi. If it says less than 299, wait a minute and run it again. Once it says 299, run it on mobile data within a minute, without opening the site on the phone first. It must say 299 again; 298 or less means the two share one counter.
 
 ## CI and Dependabot
 - `smoke-test.yml` runs lint (tsc), build and unit tests (`npm test`, `node:test` files in `server/*.test.ts`) on every PR.

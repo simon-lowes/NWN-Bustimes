@@ -6,7 +6,7 @@ import helmet from 'helmet';
 import { ipKeyGenerator, rateLimit } from 'express-rate-limit';
 import { askBusQuestion } from './server/aiService.js';
 import { tryJevFastPath } from './server/jevFastPath.js';
-import { getDepartures, getAlerts, startBackgroundJobs } from './server/departures.js';
+import { getDepartures, getAlerts, startBackgroundJobs, todayStr } from './server/departures.js';
 
 const PORT = parseInt(process.env.PORT || '3001', 10);
 const DEFAULT_TRUST_PROXY_HOPS = 2;
@@ -76,8 +76,9 @@ export function parsePositiveInt(
 }
 
 /**
- * Tells visitors apart for the per-visitor rate limits. req.ip can't: in production it is
- * the same for everyone, as Traefik doesn't pass on Cloudflare's X-Forwarded-For.
+ * Tells visitors apart for the per-visitor rate limits. req.ip can't: on the live site it
+ * was the same for everyone, most likely because Traefik replaces Cloudflare's
+ * X-Forwarded-For with one internal address.
  * CF-Connecting-IP is set by Cloudflare itself, so visitors coming through it can't fake it.
  * IPv6 addresses are grouped by network, because one home has many.
  */
@@ -161,12 +162,13 @@ export function createApp(options: CreateAppOptions = {}): express.Express {
   });
 
   // Per-visitor daily cap, so one visitor cannot use up the shared daily quota.
-  // The daily limiters deliberately don't use skipFailedRequests: it refunds a
-  // request when the client disconnects early, although Gemini was still called.
+  // Both daily limiters have the UK date in their key, so they start again at midnight
+  // and "try again tomorrow" is true. They deliberately don't use skipFailedRequests:
+  // it refunds a request when the client disconnects early, although Gemini was still called.
   const aiVisitorDailyLimiter = rateLimit({
     windowMs: 24 * 60 * 60 * 1000, // 24 hours
     max: aiVisitorDailyLimit,
-    keyGenerator: visitorKey,
+    keyGenerator: (req) => `${todayStr()} ${visitorKey(req)}`,
     standardHeaders: true,
     legacyHeaders: false,
     message: {
@@ -180,7 +182,7 @@ export function createApp(options: CreateAppOptions = {}): express.Express {
   const aiGlobalLimiter = rateLimit({
     windowMs: 24 * 60 * 60 * 1000, // 24 hours
     max: aiGlobalDailyLimit,
-    keyGenerator: () => 'global',
+    keyGenerator: () => todayStr(),
     standardHeaders: true,
     legacyHeaders: false,
     message: { error: 'Daily AI assistant limit reached. Please try again tomorrow.' },
