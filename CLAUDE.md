@@ -57,6 +57,7 @@ Built for an elderly relative (83) — clarity and correctness are paramount.
   - `GEMINI_API_KEY` — Google Gemini API key (restricted to Generative Language API)
   - `PORT=3001`
   - `TRUST_PROXY_HOPS=2` (optional, default `2` for Cloudflare → Traefik)
+  - `AI_VISITOR_DAILY_LIMIT=50` (optional, default `50` valid AI requests per 24h per visitor IP; needs `TRUST_PROXY_HOPS` to match the real proxy chain)
   - `AI_GLOBAL_DAILY_LIMIT=500` (optional, default `500` requests per 24h globally)
 - **DNS:** Cloudflare A record → `<VPS_IP>`, orange cloud proxied
 - **SSL:** Traefik handles origin cert, Cloudflare handles edge

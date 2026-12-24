@@ -11,13 +11,16 @@ const PORT = parseInt(process.env.PORT || '3001', 10);
 const DEFAULT_TRUST_PROXY_HOPS = 2;
 const MAX_TRUST_PROXY_HOPS = 10;
 const DEFAULT_AI_GLOBAL_DAILY_LIMIT = 500;
+const DEFAULT_AI_VISITOR_DAILY_LIMIT = 50;
 
 export type AiHistoryEntry = { role: 'user' | 'model'; text: string };
 export type AiLocation = { lat: number; lng: number };
+type AiRequestBody = { question: string; history?: AiHistoryEntry[]; location?: AiLocation };
 
 export interface CreateAppOptions {
   trustProxyHops?: number;
   aiPerIpLimit?: number;
+  aiVisitorDailyLimit?: number;
   aiGlobalDailyLimit?: number;
   askAi?: (
     question: string,
@@ -92,6 +95,13 @@ export function createApp(options: CreateAppOptions = {}): express.Express {
   app.set('trust proxy', trustProxyHops);
 
   const aiPerIpLimit = options.aiPerIpLimit ?? 10;
+  const aiVisitorDailyLimit =
+    options.aiVisitorDailyLimit ??
+    parsePositiveInt(
+      process.env.AI_VISITOR_DAILY_LIMIT,
+      DEFAULT_AI_VISITOR_DAILY_LIMIT,
+      'AI_VISITOR_DAILY_LIMIT'
+    );
   const aiGlobalDailyLimit =
     options.aiGlobalDailyLimit ??
     parsePositiveInt(
@@ -136,15 +146,27 @@ export function createApp(options: CreateAppOptions = {}): express.Express {
     message: { error: 'Too many requests. Please wait a moment and try again.' },
   });
 
+  // Per-visitor daily cap, so one visitor cannot use up the shared daily quota.
+  // Visitors are told apart by IP, so this relies on 'trust proxy' being right.
+  // The daily limiters deliberately don't use skipFailedRequests: it refunds a
+  // request when the client disconnects early, although Gemini was still called.
+  const aiVisitorDailyLimiter = rateLimit({
+    windowMs: 24 * 60 * 60 * 1000, // 24 hours
+    max: aiVisitorDailyLimit,
+    standardHeaders: true,
+    legacyHeaders: false,
+    message: {
+      error:
+        "You have reached today's limit for questions. Please try again tomorrow. You can still see the bus times on this page.",
+    },
+  });
+
   // Global daily cap across all clients to bound worst-case Gemini API spend.
-  // Runs after aiLimiter so a single abusive IP cannot exhaust the shared quota.
+  // Runs last so requests blocked by a per-visitor limit don't use the shared quota.
   const aiGlobalLimiter = rateLimit({
     windowMs: 24 * 60 * 60 * 1000, // 24 hours
     max: aiGlobalDailyLimit,
     keyGenerator: () => 'global',
-    // Rejected input (400) never reaches Gemini, so it must not use up the shared quota.
-    skipFailedRequests: true,
-    requestWasSuccessful: (_req, res) => res.statusCode !== 400,
     standardHeaders: true,
     legacyHeaders: false,
     message: { error: 'Daily AI assistant limit reached. Please try again tomorrow.' },
@@ -171,30 +193,33 @@ export function createApp(options: CreateAppOptions = {}): express.Express {
     next();
   });
 
+  // Reject bad input before the daily limiters, so it never counts towards them.
+  const validateAiRequest: express.RequestHandler = (req, res, next) => {
+    const body = req.body && typeof req.body === 'object' ? req.body : {};
+    const { question, location } = body as Partial<AiRequestBody>;
+
+    if (!question || typeof question !== 'string' || !question.trim()) {
+      res.status(400).json({ error: 'Missing or empty "question" field' });
+      return;
+    }
+
+    if (question.length > 500) {
+      res.status(400).json({ error: 'Question is too long (max 500 characters)' });
+      return;
+    }
+
+    if (location && (typeof location.lat !== 'number' || typeof location.lng !== 'number' || !isFinite(location.lat) || !isFinite(location.lng))) {
+      res.status(400).json({ error: 'Invalid location' });
+      return;
+    }
+
+    next();
+  };
+
   // AI endpoint — proxies to Gemini server-side
-  app.post('/api/ai/ask', aiLimiter, aiGlobalLimiter, async (req, res) => {
+  app.post('/api/ai/ask', aiLimiter, validateAiRequest, aiVisitorDailyLimiter, aiGlobalLimiter, async (req, res) => {
     try {
-      const body = req.body && typeof req.body === 'object' ? req.body : {};
-      const { question, history, location } = body as {
-        question?: string;
-        history?: AiHistoryEntry[];
-        location?: AiLocation;
-      };
-
-      if (!question || typeof question !== 'string' || !question.trim()) {
-        res.status(400).json({ error: 'Missing or empty "question" field' });
-        return;
-      }
-
-      if (question.length > 500) {
-        res.status(400).json({ error: 'Question is too long (max 500 characters)' });
-        return;
-      }
-
-      if (location && (typeof location.lat !== 'number' || typeof location.lng !== 'number' || !isFinite(location.lat) || !isFinite(location.lng))) {
-        res.status(400).json({ error: 'Invalid location' });
-        return;
-      }
+      const { question, history, location } = req.body as AiRequestBody;
 
       // Validate client-supplied history at the boundary: only keep well-formed
       // turns. A non-array, bad roles, or non-string/oversized text are dropped
