@@ -8,6 +8,15 @@ export interface ChatMessage {
   text: string;
 }
 
+/** The server's own explanation of a rate limit, safe to show to the visitor. */
+class AiLimitError extends Error {}
+
+export function aiErrorMessage(err: unknown): string {
+  return err instanceof AiLimitError
+    ? err.message
+    : 'Sorry, something went wrong. Please try again.';
+}
+
 export async function askBusQuestion(
   question: string,
   history?: ChatMessage[],
@@ -26,6 +35,11 @@ export async function askBusQuestion(
     body: JSON.stringify({ question, history, location }),
     signal: combined,
   });
+
+  if (res.status === 429) {
+    const body = (await res.json().catch(() => null)) as { error?: unknown } | null;
+    if (typeof body?.error === 'string') throw new AiLimitError(body.error);
+  }
 
   if (!res.ok) {
     throw new Error(`AI request failed: ${res.status}`);

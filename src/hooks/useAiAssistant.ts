@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import { askBusQuestion, AiResponse, ChatMessage } from '../services/aiService';
+import { aiErrorMessage, askBusQuestion, AiResponse, ChatMessage } from '../services/aiService';
 import { LatestRequestGuard } from '../utils/requestGuard';
 
 export function useAiAssistant() {
@@ -57,8 +57,8 @@ export function useAiAssistant() {
           setAiError(null);
           setAiResponse(null);
         },
-        onError: () => {
-          setAiError('Sorry, something went wrong. Please try again.');
+        onError: (err) => {
+          setAiError(aiErrorMessage(err));
         },
         onFinish: () => {
           setIsAiLoading(false);

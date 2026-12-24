@@ -247,3 +247,111 @@ test('malformed URLs are a 400, not a 500', async () => {
     }
   });
 });
+
+/** Send AI requests the way production receives them: visitor IP, then Cloudflare edge IP. */
+function askFrom(baseUrl: string, clientIp: string, body: unknown = { question: 'Next bus?' }, signal?: AbortSignal) {
+  return fetch(`${baseUrl}/api/ai/ask`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', 'X-Forwarded-For': `${clientIp}, 172.70.0.1` },
+    body: JSON.stringify(body),
+    signal,
+  });
+}
+
+test('one visitor hits their own daily limit without using up the shared quota', async () => {
+  let calls = 0;
+  await withServer(
+    {
+      trustProxyHops: 2,
+      aiPerIpLimit: 50,
+      aiVisitorDailyLimit: 2,
+      aiGlobalDailyLimit: 3,
+      askAi: async () => {
+        calls++;
+        return { text: 'ok' };
+      },
+    },
+    async (baseUrl) => {
+      assert.equal((await askFrom(baseUrl, '198.51.100.60')).status, 200);
+      assert.equal((await askFrom(baseUrl, '198.51.100.60')).status, 200);
+      for (let i = 0; i < 3; i++) {
+        const blocked = await askFrom(baseUrl, '198.51.100.60');
+        assert.equal(blocked.status, 429);
+        const body = (await blocked.json()) as { error?: string };
+        assert.match(body.error ?? '', /tomorrow/);
+        assert.match(body.error ?? '', /bus times/i);
+      }
+      // The blocked attempts left the third shared slot for someone else
+      assert.equal((await askFrom(baseUrl, '198.51.100.61')).status, 200);
+      assert.equal(calls, 3);
+    }
+  );
+});
+
+test('invalid AI requests do not count towards the visitor daily limit', async () => {
+  await withServer(
+    { trustProxyHops: 2, aiPerIpLimit: 50, aiVisitorDailyLimit: 1, askAi: async () => ({ text: 'ok' }) },
+    async (baseUrl) => {
+      const invalid = [
+        {},
+        { question: '   ' },
+        { question: 'a'.repeat(501) },
+        { question: 'Next bus?', location: { lat: 'x', lng: 0 } },
+      ];
+      for (const body of invalid) {
+        assert.equal((await askFrom(baseUrl, '198.51.100.70', body)).status, 400);
+      }
+      assert.equal((await askFrom(baseUrl, '198.51.100.70')).status, 200);
+      assert.equal((await askFrom(baseUrl, '198.51.100.70')).status, 429);
+    }
+  );
+});
+
+for (const [name, limits] of [
+  ['visitor', { aiVisitorDailyLimit: 1, aiGlobalDailyLimit: 50 }],
+  ['global', { aiVisitorDailyLimit: 50, aiGlobalDailyLimit: 1 }],
+] as const) {
+  test(`hanging up before the answer still counts towards the ${name} daily limit`, async () => {
+    let started = () => {};
+    const aiStarted = new Promise<void>((resolve) => { started = resolve; });
+    let finish = () => {};
+    const aiFinished = new Promise<void>((resolve) => { finish = resolve; });
+    await withServer(
+      {
+        trustProxyHops: 2,
+        aiPerIpLimit: 50,
+        ...limits,
+        askAi: async () => {
+          started();
+          await aiFinished;
+          return { text: 'ok' };
+        },
+      },
+      async (baseUrl) => {
+        const controller = new AbortController();
+        const abandoned = askFrom(baseUrl, '198.51.100.80', undefined, controller.signal);
+        await aiStarted;
+        controller.abort();
+        await assert.rejects(abandoned);
+        // Let the server notice the closed connection
+        await new Promise((resolve) => setTimeout(resolve, 100));
+        finish();
+        assert.equal((await askFrom(baseUrl, '198.51.100.80')).status, 429);
+      }
+    );
+  });
+}
+
+test('AI_VISITOR_DAILY_LIMIT sets the visitor daily limit', async () => {
+  const previous = process.env.AI_VISITOR_DAILY_LIMIT;
+  process.env.AI_VISITOR_DAILY_LIMIT = '1';
+  try {
+    await withServer({ trustProxyHops: 2, askAi: async () => ({ text: 'ok' }) }, async (baseUrl) => {
+      assert.equal((await askFrom(baseUrl, '198.51.100.90')).status, 200);
+      assert.equal((await askFrom(baseUrl, '198.51.100.90')).status, 429);
+    });
+  } finally {
+    if (previous === undefined) delete process.env.AI_VISITOR_DAILY_LIMIT;
+    else process.env.AI_VISITOR_DAILY_LIMIT = previous;
+  }
+});
