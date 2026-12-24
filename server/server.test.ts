@@ -2,6 +2,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import http from 'node:http';
 import type { AddressInfo } from 'node:net';
+import path from 'node:path';
 import { createApp, parsePositiveInt, parseTrustProxyHops } from '../server.js';
 import type { CreateAppOptions } from '../server.js';
 
@@ -354,4 +355,75 @@ test('AI_VISITOR_DAILY_LIMIT sets the visitor daily limit', async () => {
     if (previous === undefined) delete process.env.AI_VISITOR_DAILY_LIMIT;
     else process.env.AI_VISITOR_DAILY_LIMIT = previous;
   }
+});
+
+/**
+ * Headers as they reach Express in production: X-Forwarded-For holds the same internal
+ * address for everyone, so only CF-Connecting-IP differs between visitors.
+ */
+function productionHeaders(visitorIp: string): Record<string, string> {
+  return { 'X-Forwarded-For': '10.0.0.2', 'CF-Connecting-IP': visitorIp };
+}
+
+function askInProduction(baseUrl: string, visitorIp: string) {
+  return fetch(`${baseUrl}/api/ai/ask`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', ...productionHeaders(visitorIp) },
+    body: JSON.stringify({ question: 'Next bus?' }),
+  });
+}
+
+for (const [name, limits] of [
+  ['daily', { aiPerIpLimit: 50, aiVisitorDailyLimit: 1 }],
+  ['per-minute', { aiPerIpLimit: 1, aiVisitorDailyLimit: 50 }],
+] as const) {
+  test(`one visitor reaching their ${name} AI limit does not block another visitor`, async () => {
+    await withServer({ trustProxyHops: 2, ...limits, askAi: async () => ({ text: 'ok' }) }, async (baseUrl) => {
+      assert.equal((await askInProduction(baseUrl, '198.51.100.1')).status, 200);
+      assert.equal((await askInProduction(baseUrl, '198.51.100.1')).status, 429);
+      assert.equal((await askInProduction(baseUrl, '198.51.100.2')).status, 200);
+    });
+  });
+}
+
+for (const [name, target] of [
+  ['timetable API', '/api/alerts'],
+  ['page', '/some-page'],
+] as const) {
+  test(`one visitor does not use up another visitor's ${name} requests`, async () => {
+    // The repo root has an index.html, so this works without a build
+    const distPath = path.resolve(import.meta.dirname, '..');
+    await withServer({ trustProxyHops: 2, distPath }, async (baseUrl) => {
+      const remainingFor = async (visitorIp: string) => {
+        const res = await fetch(`${baseUrl}${target}`, { headers: productionHeaders(visitorIp) });
+        assert.equal(res.status, 200);
+        await res.text();
+        return Number(res.headers.get('ratelimit-remaining'));
+      };
+      const fresh = await remainingFor('198.51.100.1');
+      assert.equal(await remainingFor('198.51.100.1'), fresh - 1);
+      assert.equal(await remainingFor('198.51.100.2'), fresh);
+    });
+  });
+}
+
+test('an IPv6 visitor cannot get a new daily limit by changing address within their own network', async () => {
+  await withServer(
+    { trustProxyHops: 2, aiPerIpLimit: 50, aiVisitorDailyLimit: 1, askAi: async () => ({ text: 'ok' }) },
+    async (baseUrl) => {
+      assert.equal((await askInProduction(baseUrl, '2001:db8:1:100::1')).status, 200);
+      assert.equal((await askInProduction(baseUrl, '2001:db8:1:1ff::2')).status, 429); // same /56
+      assert.equal((await askInProduction(baseUrl, '2001:db8:1:200::1')).status, 200); // another home
+    }
+  );
+});
+
+test('a malformed visitor address does not get its own daily limit', async () => {
+  await withServer(
+    { trustProxyHops: 2, aiPerIpLimit: 50, aiVisitorDailyLimit: 1, askAi: async () => ({ text: 'ok' }) },
+    async (baseUrl) => {
+      assert.equal((await askInProduction(baseUrl, 'not-an-address')).status, 200);
+      assert.equal((await askInProduction(baseUrl, '198.51.100.1, 198.51.100.2')).status, 429);
+    }
+  );
 });

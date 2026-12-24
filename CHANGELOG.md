@@ -8,6 +8,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Security
 
+- **Rate limits now count each visitor separately.** On the live site every visitor reached Express with the same address, so every "per IP" limit was one counter for the whole site: one visitor could block the AI assistant, or the whole site, for everyone else. Visitors are now told apart by Cloudflare's `CF-Connecting-IP` header.
 - **Per-visitor daily AI limit.** Each visitor (by IP) can ask 50 questions per 24 hours, set with `AI_VISITOR_DAILY_LIMIT`, so one visitor cannot use up the shared daily quota. Disconnecting before the answer no longer refunds the quota, and the page now shows the limit message instead of "something went wrong".
 - **qs 6.16.0 → 6.17.1** (npm audit, 2026-11-02). Clears the moderate qs advisory. It comes in through Express and body-parser, and the existing `"qs": "^6.16.0"` override already allowed it, so only the lockfile changes.
 - **Untrusted text no longer goes into the Gemini system prompt** (CodeQL "System prompt injection"). The scraped timetable summary, fetched UK time and client location now travel in a delimited `<context_data>` turn that the static system instruction tells the model to treat as data only. Control characters are stripped and the block is capped at 8 KB. Scraped route labels are restricted to a plain character set at the scrape boundary.

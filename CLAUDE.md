@@ -56,8 +56,8 @@ Built for an elderly relative (83) — clarity and correctness are paramount.
 - **Env vars (set via docker service update, not Dokploy UI):**
   - `GEMINI_API_KEY` — Google Gemini API key (restricted to Generative Language API)
   - `PORT=3001`
-  - `TRUST_PROXY_HOPS=2` (optional, default `2` for Cloudflare → Traefik)
-  - `AI_VISITOR_DAILY_LIMIT=50` (optional, default `50` valid AI requests per 24h per visitor IP; needs `TRUST_PROXY_HOPS` to match the real proxy chain)
+  - `TRUST_PROXY_HOPS=2` (optional, default `2` for Cloudflare → Traefik). Rate limits only use this when Cloudflare's `CF-Connecting-IP` header is missing.
+  - `AI_VISITOR_DAILY_LIMIT=50` (optional, default `50` valid AI requests per 24h per visitor; people on the same connection share it)
   - `AI_GLOBAL_DAILY_LIMIT=500` (optional, default `500` requests per 24h globally)
 - **DNS:** Cloudflare A record → `<VPS_IP>`, orange cloud proxied
 - **SSL:** Traefik handles origin cert, Cloudflare handles edge
@@ -101,6 +101,10 @@ Built for an elderly relative (83) — clarity and correctness are paramount.
 - bustimes.org departures are paginated. Reading only the first page made "last bus today" (card and AI summary) the ~12th upcoming bus, e.g. 12:35 instead of 20:35.
 - After the last bus, the card used to label the departed last bus "Your next bus". `findNextIndex` now returns `length` when all have gone.
 - Jev fast path parsed `HH:MM` with `new Date()` (Invalid Date) and never answered; compare minutes instead.
+
+### 24 December 2026
+- On the live site `req.ip` was the same for every visitor (two separate networks counted down one `ratelimit-remaining`), most likely because Traefik replaces Cloudflare's `X-Forwarded-For` with an internal address. All the "per IP" limits were really one counter for the whole site, so one person could lock everyone out. Rate limits now tell visitors apart by Cloudflare's `CF-Connecting-IP` (`visitorKey()` in `server.ts`); use it for any new limiter.
+- To check this on the live site, run `curl -sI https://bustimes.simonlowes.cloud/api/alerts | grep -i ratelimit-remaining` on home Wi-Fi and then on mobile data, within a minute. The second must start at 299.
 
 ## CI and Dependabot
 - `smoke-test.yml` runs lint (tsc), build and unit tests (`npm test`, `node:test` files in `server/*.test.ts`) on every PR.
