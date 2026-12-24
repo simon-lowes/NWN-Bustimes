@@ -23,6 +23,17 @@ test('parses rows, strips vehicle tags, pads times', () => {
     ['34', 'King’s Lynn', '09:05', '2026-12-06'],
   ]);
 });
+test('parses messy markup: no tbody, unclosed cells, entities, several vehicle tags', () => {
+  const html =
+    '<table><tr><td>34<td>A &amp; B <span class="vehicle">x</span><span class="vehicle">y</span><td>9:05</table>';
+  const rows = parseDeparturesPage(html, '2026-12-24');
+  assert.deepEqual(
+    rows.map((r) => [r.line, r.direction, r.aimed_departure_time]),
+    [['34', 'A & B', '09:05']]
+  );
+  assert.deepEqual(parseDeparturesPage('', '2026-12-24'), []);
+});
+
 test('follows the Later link while it stays on the same day', () => {
   assert.equal(nextPageTime(page('', '<p class="next"><a href="?date=2026-12-06&amp;time=12%3A35">Later</a></p>'), '2026-12-06'), '12:35');
 });

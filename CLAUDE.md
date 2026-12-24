@@ -15,9 +15,9 @@ Built for an elderly relative (83) — clarity and correctness are paramount.
 - **Build:** Vite for frontend, Dockerfile for production (multi-stage)
 
 ## Architecture
-- `server.ts` — Express entry point: `POST /api/ai/ask`, `GET /api/departures/:atcocode`, `GET /api/alerts`, `GET /api/bustimes/*` proxy, static file serving. Server blocks startup until timetable cache is populated.
+- `server.ts` — Express entry point: `POST /api/ai/ask`, `GET /api/departures/:atcocode`, `GET /api/alerts`, static file serving. Server blocks startup until timetable cache is populated.
 - `server/departures.ts` — **Timetable-only** data layer:
-  - Scrapes bustimes.org HTML for timetable data (cheerio). The departures page is paginated (~12 rows): the scraper starts at `time=00:00` and follows "Later" links while they stay on today's date, so the cache holds the whole day. Times are padded to `HH:MM` at scrape time.
+  - Scrapes bustimes.org HTML for timetable data (parse5 + css-select + domutils; cheerio was dropped because it pins vulnerable versions of these). The departures page is paginated (~12 rows): the scraper starts at `time=00:00` and follows "Later" links while they stay on today's date, so the cache holds the whole day. Times are padded to `HH:MM` at scrape time.
   - 4-hour TTL cache, also refreshed when the UK date changes; serves stale data on expiry until refresh succeeds. Background refresh triggers on expiry detection (checked every 60s) + startup.
   - `getDepartureSummary()` builds plain-text summary injected into every AI prompt
   - `STAND_DESTINATIONS` maps ATCO codes to human-readable destination labels (critical for AI context — scraped direction text is misleading)
@@ -45,20 +45,22 @@ Built for an elderly relative (83) — clarity and correctness are paramount.
 
 ## Deployment
 - **Live:** `https://bustimes.simonlowes.cloud`
-- **Hosted via:** Dokploy on Hostinger VPS (76.13.255.213)
+- **Hosted via:** Dokploy on Hostinger VPS (`<VPS_IP>`)
 - **Build type:** Dockerfile (not Nixpacks)
-- **Docker service name:** `nwnbustimes-1etasu`
+- **Docker service name:** `<DOCKER_SERVICE_NAME>`
 - **Container port:** 3001
 - **Auto-deploy:** Dokploy redeploys on every push to `main` (verified 26 Sept 2026: a merge went live with no manual step). Manual fallback if a deploy does not appear in the Dokploy Deployments tab:
   ```
-  ssh simon@76.13.255.213 "cd /tmp && git clone https://github.com/simon-lowes/NWN-Bustimes.git && cd NWN-Bustimes && sudo docker build -t nwnbustimes-1etasu:latest . 2>&1 | tail -5 && sudo docker service update --force --image nwnbustimes-1etasu:latest nwnbustimes-1etasu 2>&1 | tail -3 && cd /tmp && rm -rf NWN-Bustimes"
+  ssh <SSH_USER>@<VPS_IP> "cd /tmp && git clone https://github.com/simon-lowes/NWN-Bustimes.git && cd NWN-Bustimes && sudo docker build -t <DOCKER_SERVICE_NAME>:latest . 2>&1 | tail -5 && sudo docker service update --force --image <DOCKER_SERVICE_NAME>:latest <DOCKER_SERVICE_NAME> 2>&1 | tail -3 && cd /tmp && rm -rf NWN-Bustimes"
   ```
 - **Env vars (set via docker service update, not Dokploy UI):**
   - `GEMINI_API_KEY` — Google Gemini API key (restricted to Generative Language API)
   - `PORT=3001`
-- **DNS:** Cloudflare A record → 76.13.255.213, orange cloud proxied
+  - `TRUST_PROXY_HOPS=2` (optional, default `2` for Cloudflare → Traefik)
+  - `AI_GLOBAL_DAILY_LIMIT=500` (optional, default `500` requests per 24h globally)
+- **DNS:** Cloudflare A record → `<VPS_IP>`, orange cloud proxied
 - **SSL:** Traefik handles origin cert, Cloudflare handles edge
-- **Docker Swarm autolock is off** (disabled 26 Sept 2026). It was on before, and a kernel-update reboot left every Dokploy service at 0/1 and all sites down until `sudo docker swarm unlock` was run by hand. If a reboot ever leaves `sudo docker service ls` showing 0/1 everywhere, check for that error first.
+- **Docker Swarm:** If a host reboot ever leaves `sudo docker service ls` showing `0/1` everywhere, check Swarm lock/service status in private ops notes.
 
 ## Key Decisions
 - **Timetable-only** — live data sources (nextbuses.mobi) were corrupting timetable data and causing incorrect AI responses. Removed entirely until a reliable confirmation method is found.

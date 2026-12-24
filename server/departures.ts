@@ -1,4 +1,8 @@
-import * as cheerio from 'cheerio';
+import { selectAll } from 'css-select';
+import { getAttributeValue, removeElement, textContent } from 'domutils';
+import type { AnyNode, Element } from 'domhandler';
+import { parse } from 'parse5';
+import { adapter } from 'parse5-htmlparser2-tree-adapter';
 
 export interface BusDeparture {
   line: string;
@@ -158,26 +162,32 @@ function filterPastDepartures(stop: StopDepartures, now: Date = new Date()): Sto
 
 // --- Timetable Source: bustimes.org ---
 
+/** Spec-compliant HTML parse into a tree that css-select and domutils can query. */
+function parseHtml(html: string) {
+  return parse(html, { treeAdapter: adapter });
+}
+
+function select(selector: string, root: AnyNode): Element[] {
+  return selectAll<AnyNode, Element>(selector, root);
+}
+
 /** Parse one bustimes.org departures page into rows (dated `date`). */
 export function parseDeparturesPage(html: string, date: string): BusDeparture[] {
-  const $ = cheerio.load(html);
   const departures: BusDeparture[] = [];
 
-  $('table tbody tr').each((_i, row) => {
-    const $row = $(row);
-    const cells = $row.find('td');
-    if (cells.length < 3) return;
+  for (const row of select('table tbody tr', parseHtml(html))) {
+    const [lineCell, dirCell, timeCell] = select('td', row);
+    if (!lineCell || !dirCell || !timeCell) continue;
 
     // Route labels are short (e.g. "2", "3H", "X1", "Coasthopper"). Restrict to
     // a plain character set and length at the scrape boundary, since this text
     // later goes into the AI prompt.
-    const line = $(cells[0]).text().trim().replace(/[^\w .&/+-]/g, '').slice(0, 20);
-    const dirCell = $(cells[1]).clone();
-    dirCell.find('.vehicle').remove();
-    const direction = dirCell.text().trim();
-    const scheduled = normalizeTime($(cells[2]).text());
+    const line = textContent(lineCell).trim().replace(/[^\w .&/+-]/g, '').slice(0, 20);
+    select('.vehicle', dirCell).forEach(removeElement);
+    const direction = textContent(dirCell).trim();
+    const scheduled = normalizeTime(textContent(timeCell));
 
-    if (!line || !scheduled) return;
+    if (!line || !scheduled) continue;
 
     departures.push({
       line,
@@ -187,7 +197,7 @@ export function parseDeparturesPage(html: string, date: string): BusDeparture[] 
       best_departure_estimate: scheduled,
       date,
     });
-  });
+  }
 
   return departures;
 }
@@ -198,7 +208,8 @@ export function parseDeparturesPage(html: string, date: string): BusDeparture[] 
  * means the day is complete.
  */
 export function nextPageTime(html: string, date: string): string | null {
-  const href = cheerio.load(html)('p.next a').attr('href');
+  const [link] = select('p.next a', parseHtml(html));
+  const href = link && getAttributeValue(link, 'href');
   if (!href) return null;
   const params = new URLSearchParams(href.replace(/^[^?]*\?/, ''));
   const time = params.get('time');
