@@ -142,6 +142,9 @@ export function createApp(options: CreateAppOptions = {}): express.Express {
     windowMs: 24 * 60 * 60 * 1000, // 24 hours
     max: aiGlobalDailyLimit,
     keyGenerator: () => 'global',
+    // Rejected input (400) never reaches Gemini, so it must not use up the shared quota.
+    skipFailedRequests: true,
+    requestWasSuccessful: (_req, res) => res.statusCode !== 400,
     standardHeaders: true,
     legacyHeaders: false,
     message: { error: 'Daily AI assistant limit reached. Please try again tomorrow.' },
@@ -270,6 +273,13 @@ export function createApp(options: CreateAppOptions = {}): express.Express {
       }
       if (err instanceof SyntaxError && (err.status === 400 || err.statusCode === 400)) {
         res.status(400).json({ error: 'Invalid JSON body' });
+        return;
+      }
+      // Other client errors (e.g. a malformed URL) keep their 4xx status.
+      // A 404 here means our own index.html is missing, which is a server fault.
+      const status = err.status ?? err.statusCode;
+      if (status !== undefined && status >= 400 && status < 500 && status !== 404) {
+        res.status(status).json({ error: 'Bad request' });
         return;
       }
       console.error('Unhandled server error:', err);

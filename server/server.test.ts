@@ -210,3 +210,40 @@ test('per-IP limiter blocks an abusive client before it can exhaust the global A
     }
   );
 });
+
+test('invalid AI requests do not use up the global daily quota, failed AI calls do', async () => {
+  await withServer(
+    {
+      aiPerIpLimit: 50,
+      aiGlobalDailyLimit: 2,
+      askAi: async () => {
+        throw new Error('upstream failed');
+      },
+    },
+    async (baseUrl) => {
+      const send = async (body: unknown) => {
+        const res = await fetch(`${baseUrl}/api/ai/ask`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(body),
+        });
+        await res.text();
+        return res.status;
+      };
+      for (let i = 0; i < 5; i++) assert.equal(await send({}), 400);
+      assert.equal(await send({ question: 'Next bus?' }), 500);
+      assert.equal(await send({ question: 'Next bus?' }), 500);
+      assert.equal(await send({ question: 'Next bus?' }), 429);
+    }
+  );
+});
+
+test('malformed URLs are a 400, not a 500', async () => {
+  await withServer({}, async (baseUrl) => {
+    for (const target of ['/%E0%A4%A', '/api/departures/%E0%A4%A']) {
+      const res = await fetch(`${baseUrl}${target}`);
+      assert.equal(res.status, 400, target);
+      assert.deepEqual(await res.json(), { error: 'Bad request' });
+    }
+  });
+});
