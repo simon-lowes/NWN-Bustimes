@@ -271,6 +271,11 @@ export function createApp(options: CreateAppOptions = {}): express.Express {
 
       const full = req.query.full === 'true';
       const data = await getDepartures(req.params.atcocode, { full });
+      // Today's timetable has not loaded. Say so: an empty list reads as "no buses today".
+      if (!data.date) {
+        res.status(503).json({ error: 'Timetable not loaded yet' });
+        return;
+      }
       res.json(data);
     } catch (err) {
       console.error('Departures fetch failed:', err);

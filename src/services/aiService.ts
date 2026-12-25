@@ -29,10 +29,15 @@ export async function askBusQuestion(
     ? AbortSignal.any([signal, timeout])
     : timeout;
 
+  // Send only the earlier turns the server uses: it drops any over 500 characters (server.ts)
+  // and keeps the last 20, counting this question (server/aiService.ts). Sending the whole
+  // chat outgrew its 16 KB limit, and from then on every question in that chat failed.
+  const recentHistory = history?.filter((turn) => turn.text.length <= 500).slice(-19);
+
   const res = await fetch('/api/ai/ask', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ question, history, location }),
+    body: JSON.stringify({ question, history: recentHistory, location }),
     signal: combined,
   });
 

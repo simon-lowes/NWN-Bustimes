@@ -16,6 +16,11 @@ export interface BusDeparture {
 export interface StopDepartures {
   atcocode: string;
   name: string;
+  /**
+   * UK date the timetable is for. Missing when today's timetable has not loaded, so empty
+   * `departures` without a date means we don't know, not that there are no buses.
+   */
+  date?: string;
   departures: {
     [line: string]: BusDeparture[];
   };
@@ -369,7 +374,8 @@ export function getStopsDueForRefresh(now: Date = new Date()): string[] {
 let backgroundJobsStarted = false;
 
 /**
- * Get departures for a stop. Timetable only.
+ * Get departures for a stop. Timetable only. The result has no `date` when today's
+ * timetable has not loaded.
  */
 export async function getDepartures(
   atcocode: string,
@@ -404,18 +410,20 @@ export async function getDepartures(
     const tomorrow = timetableEntry.data.tomorrow?.filter((dep) => dep.date > today);
     return {
       ...timetableEntry.data,
+      date: timetableEntry.date,
       departures,
       ...(tomorrow !== undefined ? { tomorrow } : {}),
     };
   }
 
-  return filterPastDepartures(timetableEntry.data, now);
+  return { ...filterPastDepartures(timetableEntry.data, now), date: timetableEntry.date };
 }
 
 /**
- * One stop's block in the AI summary. Distinguishes "no data loaded" from "every
- * bus today has left", so the model can name the departed last bus instead of
- * telling the user to refresh.
+ * One stop's block in the AI summary. Distinguishes "no data loaded" from "no buses
+ * today" and "every bus today has left", so the model can say so, or name the departed
+ * last bus, instead of telling the user to refresh.
+ * An empty list only means no buses if `loaded` says today's timetable has loaded.
  */
 export function formatStopSummary(
   stopName: string,
@@ -424,6 +432,7 @@ export function formatStopSummary(
   upcoming: BusDeparture[],
   tomorrow: BusDeparture[] = [],
   today?: string,
+  loaded = false,
 ): string {
   const header = `${stopName} (${serves})`;
   const todayFull = today ? full.filter((d) => d.date === today) : full;
@@ -440,8 +449,10 @@ export function formatStopSummary(
   const first = validTomorrow[0];
   const firstTomorrow = first ? ` The first bus tomorrow is Route ${first.line} at ${first.aimed_departure_time}.` : '';
   if (todayFull.length === 0) {
-    return first
-      ? `${header}: No buses are scheduled from this stop today.${firstTomorrow}`
+    if (first) return `${header}: No buses are scheduled from this stop today.${firstTomorrow}`;
+    // `tomorrow` is also empty when that page failed to load, so say nothing certain about it.
+    return loaded
+      ? `${header}: No buses are scheduled from this stop today. Tomorrow's buses are not known.`
       : `${header}: No departure data loaded for this stop.`;
   }
   if (todayUpcoming.length === 0) {
@@ -476,6 +487,7 @@ export async function getDepartureSummary(now: Date = new Date()): Promise<strin
         Object.values(upcoming.departures).flat(),
         full.tomorrow,
         today,
+        full.date !== undefined,
       ),
     );
   }

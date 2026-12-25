@@ -171,6 +171,24 @@ test('H-2: 00:01 AM formatStopSummary and getDepartureSummary do not falsely rep
   _testUtils.reset();
 });
 
+test('summary: a stand that loaded and has no buses is told apart from one that did not load', async () => {
+  _testUtils.reset();
+  // Christmas Day: Stand A has loaded, with no buses today or tomorrow. Nothing else has loaded.
+  _testUtils.setCacheEntry('2900H5315', {
+    data: mkStop('2900H5315', '2026-12-25', [], []),
+    expires: new Date('2026-12-25T14:00:00Z').getTime(),
+    date: '2026-12-25',
+  });
+  const [standA = '', ...others] = (await getDepartureSummary(new Date('2026-12-25T10:00:00Z'))).split('\n\n');
+
+  // An empty list for tomorrow can also mean that page failed to load, so it must not read as "no buses".
+  assert.match(standA, /Stand A.*: No buses are scheduled from this stop today\. Tomorrow's buses are not known\.$/);
+  assert.equal(others.length, 5);
+  for (const stand of others) assert.match(stand, /No departure data loaded/);
+
+  _testUtils.reset();
+});
+
 test('H-2: midnight-crossing scrape (23:59 -> 00:01) stamps start UK date, never hiding stale rows for 4 hours', async () => {
   _testUtils.reset();
   const code = '2900H5315';

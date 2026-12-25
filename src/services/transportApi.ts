@@ -10,6 +10,8 @@ export interface BusDeparture {
 export interface StopDepartures {
   atcocode: string;
   name: string;
+  /** UK date the timetable is for. */
+  date: string;
   departures: {
     [line: string]: BusDeparture[];
   };
