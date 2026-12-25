@@ -27,7 +27,7 @@ Built for an elderly relative (83) — clarity and correctness are paramount.
 - `server/aiService.ts` — Gemini integration:
   - `getUkTime()` fetches authoritative UK time from worldtimeapi.org (3s timeout, fallback to server clock)
   - `askBusQuestion()` injects departure summary + verified UK time into every prompt
-  - System instruction: data is "scheduled timetable data" (never "live"); "No departure data loaded" means "may not have loaded" not "no buses"; "No buses are scheduled from this stop today" means there are none, so it must not suggest refreshing, even if the user doubts it. The rules quote the summary's wording, so change both together (`server/aiService.test.ts` checks this); never say "no more buses" without citing last departed bus
+  - System instruction: data is "scheduled timetable data" (never "live"); "No departure data loaded" means "may not have loaded" not "no buses"; "No buses are scheduled from this stop today" means there are none, so it must not suggest refreshing. If the user doubts an answer, it may suggest refreshing only when that stop's times did not load. The rules quote the summary's wording, so change both together (`server/aiService.test.ts` checks this); never say "no more buses" without citing last departed bus
   - Temperature 0.2 for consistent factual responses; 30s Gemini API timeout
   - Google Maps tool enabled (walking directions); Google Search disabled (was source of hallucinations)
 - `src/services/transportApi.ts` — Thin fetch wrapper for departures + alerts (15s timeout on departures)
@@ -113,6 +113,8 @@ Built for an elderly relative (83) — clarity and correctness are paramount.
 ### 25 December 2026
 - An empty list must never stand for "not loaded". The server, API, hook and card all used one for both, so a failed load read as "There are no buses from here today." The AI summary had it the other way round: on Christmas Day every stand had loaded with no buses, but the assistant was told that nothing had loaded.
 - One success is not "loaded". The hook recorded a fetch as done when any stand worked, so the missing stands were never asked for again.
+- Gemini follows a rule and ignores an exception added to it. "Suggest refreshing if the user doubts you, except when there are no buses" still suggested refreshing on the live site. Write one rule with the condition first ("Only if ...").
+- Tests of the prompt text can't show how Gemini answers. Before merging a prompt change, ask the real model, with follow-ups such as "Are you sure?". Use the real date: with a pretend one, Gemini sometimes said there were no buses although it was sent some.
 
 ## CI and Dependabot
 - `smoke-test.yml` runs lint (tsc), build and unit tests (`npm test`, `node:test` files in `server/*.test.ts` and `src/*/*.test.tsx`) on every PR. The hook tests run the real hook in React with a few stubbed browser globals, so there is no jsdom.
