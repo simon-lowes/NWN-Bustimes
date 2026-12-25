@@ -1,11 +1,12 @@
 import express from 'express';
+import { isIP } from 'net';
 import path from 'path';
 import { fileURLToPath } from 'url';
 import helmet from 'helmet';
-import rateLimit from 'express-rate-limit';
+import { ipKeyGenerator, rateLimit } from 'express-rate-limit';
 import { askBusQuestion } from './server/aiService.js';
 import { tryJevFastPath } from './server/jevFastPath.js';
-import { getDepartures, getAlerts, startBackgroundJobs } from './server/departures.js';
+import { getDepartures, getAlerts, startBackgroundJobs, todayStr } from './server/departures.js';
 
 const PORT = parseInt(process.env.PORT || '3001', 10);
 const DEFAULT_TRUST_PROXY_HOPS = 2;
@@ -74,6 +75,18 @@ export function parsePositiveInt(
   return parsed;
 }
 
+/**
+ * Tells visitors apart for the per-visitor rate limits. req.ip can't: on the live site it
+ * was the same for everyone, most likely because Traefik replaces Cloudflare's
+ * X-Forwarded-For with one internal address.
+ * CF-Connecting-IP is set by Cloudflare itself, so visitors coming through it can't fake it.
+ * IPv6 addresses are grouped by network, because one home has many.
+ */
+function visitorKey(req: express.Request): string {
+  const cloudflareIp = req.get('CF-Connecting-IP') ?? '';
+  return ipKeyGenerator(isIP(cloudflareIp) ? cloudflareIp : (req.ip ?? ''));
+}
+
 async function defaultAskAi(
   question: string,
   history?: AiHistoryEntry[],
@@ -88,8 +101,8 @@ async function defaultAskAi(
 export function createApp(options: CreateAppOptions = {}): express.Express {
   const app = express();
 
-  // Trust reverse proxies (Cloudflare -> Traefik = 2 hops by default) so rate limiting
-  // sees the real client IP via X-Forwarded-For instead of Cloudflare's edge IP.
+  // Trust reverse proxies (Cloudflare -> Traefik = 2 hops by default) when working out
+  // req.ip. Rate limiting only falls back to req.ip; see visitorKey().
   const trustProxyHops =
     options.trustProxyHops ?? parseTrustProxyHops(process.env.TRUST_PROXY_HOPS);
   app.set('trust proxy', trustProxyHops);
@@ -115,6 +128,7 @@ export function createApp(options: CreateAppOptions = {}): express.Express {
   const spaFallbackLimiter = rateLimit({
     windowMs: 15 * 60 * 1000, // 15 minutes
     max: 300, // cap repeated wildcard page fetches per client
+    keyGenerator: visitorKey,
     standardHeaders: true,
     legacyHeaders: false,
   });
@@ -141,18 +155,20 @@ export function createApp(options: CreateAppOptions = {}): express.Express {
   const aiLimiter = rateLimit({
     windowMs: 60 * 1000,   // 1 minute
     max: aiPerIpLimit,     // 10 requests per minute per IP
+    keyGenerator: visitorKey,
     standardHeaders: true,
     legacyHeaders: false,
     message: { error: 'Too many requests. Please wait a moment and try again.' },
   });
 
   // Per-visitor daily cap, so one visitor cannot use up the shared daily quota.
-  // Visitors are told apart by IP, so this relies on 'trust proxy' being right.
-  // The daily limiters deliberately don't use skipFailedRequests: it refunds a
-  // request when the client disconnects early, although Gemini was still called.
+  // Both daily limiters have the UK date in their key, so they start again at midnight
+  // and "try again tomorrow" is true. They deliberately don't use skipFailedRequests:
+  // it refunds a request when the client disconnects early, although Gemini was still called.
   const aiVisitorDailyLimiter = rateLimit({
     windowMs: 24 * 60 * 60 * 1000, // 24 hours
     max: aiVisitorDailyLimit,
+    keyGenerator: (req) => `${todayStr()} ${visitorKey(req)}`,
     standardHeaders: true,
     legacyHeaders: false,
     message: {
@@ -166,7 +182,7 @@ export function createApp(options: CreateAppOptions = {}): express.Express {
   const aiGlobalLimiter = rateLimit({
     windowMs: 24 * 60 * 60 * 1000, // 24 hours
     max: aiGlobalDailyLimit,
-    keyGenerator: () => 'global',
+    keyGenerator: () => todayStr(),
     standardHeaders: true,
     legacyHeaders: false,
     message: { error: 'Daily AI assistant limit reached. Please try again tomorrow.' },
@@ -179,6 +195,7 @@ export function createApp(options: CreateAppOptions = {}): express.Express {
   const generalLimiter = rateLimit({
     windowMs: 60 * 1000,   // 1 minute
     max: 300,              // 300 requests per minute per IP
+    keyGenerator: visitorKey,
     standardHeaders: true,
     legacyHeaders: false,
     message: { error: 'Too many requests. Please wait a moment and try again.' },
