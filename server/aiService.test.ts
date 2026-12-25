@@ -52,10 +52,11 @@ test('the AI has a rule for each way the timetable data says that something is m
   }
 });
 
-test('"are you sure?" on a day with no buses does not lead to "please refresh"', async (t) => {
+test('someone who doubts an answer is told to refresh only if the times did not load', async (t) => {
   const { rules } = await sentToGemini(t, '2026-12-25T10:00:00Z', { '2900H5315': [] });
-  const checkAgain = rules.find((rule) => rule.includes('asks you to check again')) ?? '';
-  assert.match(checkAgain, /"No buses are scheduled from this stop today".*do not suggest refreshing/);
+  const doubt = rules.filter((rule) => /Refresh bus times/.test(rule));
+  assert.equal(doubt.length, 1, 'only one rule may suggest refreshing to someone who doubts an answer');
+  assert.match(doubt[0]!, /Only if it shows "No departure data loaded".*"Refresh bus times".*In every other case.*do not mention refreshing/);
 });
 
 const bus1805: BusDeparture = { line: '34', direction: 'x', aimed_departure_time: '18:05', expected_departure_time: '18:05', best_departure_estimate: '18:05', date: '2026-12-24' };
