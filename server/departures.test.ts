@@ -330,3 +330,18 @@ test('M-5: valid HTTP 200 with 0 departures (no-service day) is cached instead o
 
   _testUtils.reset();
 });
+
+test("summary: just after midnight, yesterday's day without buses does not count as today's", async () => {
+  _testUtils.reset();
+  // Christmas Day's timetable, loaded and empty, is still in the cache on Boxing Day.
+  _testUtils.setCacheEntry('2900H5315', {
+    data: mkStop('2900H5315', '2026-12-25', []),
+    expires: new Date('2026-12-26T02:00:00Z').getTime(),
+    date: '2026-12-25',
+  });
+
+  const [standA = ''] = (await getDepartureSummary(new Date('2026-12-26T00:01:00Z'))).split('\n\n');
+  assert.match(standA, /Stand A.*: No departure data loaded for this stop\.$/);
+
+  _testUtils.reset();
+});
