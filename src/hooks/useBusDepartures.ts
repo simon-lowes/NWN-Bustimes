@@ -33,6 +33,7 @@ const NOTHING_LOADED: CardTimes = { departures: [], firstTomorrow: null, allLoad
 /** Timetables by stand. A stand that did not load is left out, never an empty timetable. */
 type Timetables = Record<string, StopDepartures>;
 
+/** Load several stands at once. One that fails is left out, so its card can say it did not load. */
 async function loadTimetables(stands: string[], today: string, signal: AbortSignal): Promise<Timetables> {
   const timetables: Timetables = {};
   await Promise.all(

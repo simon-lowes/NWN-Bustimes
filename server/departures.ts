@@ -17,8 +17,8 @@ export interface StopDepartures {
   atcocode: string;
   name: string;
   /**
-   * UK date the timetable is for. Missing when today's timetable has not loaded: empty
-   * `departures` with a date means no buses today, without one it means we don't know.
+   * UK date the timetable is for. Missing when today's timetable has not loaded, so empty
+   * `departures` without a date means we don't know, not that there are no buses.
    */
   date?: string;
   departures: {

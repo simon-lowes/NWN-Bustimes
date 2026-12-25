@@ -16,7 +16,7 @@ Built for an elderly relative (83) — clarity and correctness are paramount.
 
 ## Architecture
 - `server.ts` — Express entry point: `POST /api/ai/ask`, `GET /api/departures/:atcocode`, `GET /api/alerts`, static file serving. Server blocks startup until timetable cache is populated.
-  - `/api/departures/:atcocode` answers 503 until that stand's timetable for today has loaded. A 200 always carries the `date` it is for, so an empty list in a 200 really means no buses today.
+  - `/api/departures/:atcocode` answers 503 until that stand's timetable for today has loaded. A 200 always carries the `date` it is for, so an empty list from `?full=true` really means no buses today.
 - `server/departures.ts` — **Timetable-only** data layer:
   - Scrapes bustimes.org HTML for timetable data (parse5 + css-select + domutils; cheerio was dropped because it pins vulnerable versions of these). The departures page is paginated (~12 rows): the scraper starts at `time=00:00` and follows "Later" links while they stay on today's date, so the cache holds the whole day. Times are padded to `HH:MM` at scrape time.
   - 4-hour TTL cache, also refreshed when the UK date changes; serves stale data on expiry until refresh succeeds. Background refresh triggers on expiry detection (checked every 60s) + startup.
