@@ -1,7 +1,7 @@
 import { useEffect, useState, useCallback, useRef, useMemo } from 'react';
-import { getLiveDepartures, getAlerts, BusDeparture, Alert } from '../services/transportApi';
+import { getLiveDepartures, getAlerts, BusDeparture, StopDepartures, Alert } from '../services/transportApi';
 import { findNextIndex, ukDate, ukTimeHHMM } from '../utils/time';
-import { isAbortError, LatestRequestGuard, shouldRefreshForClockTick } from '../utils/requestGuard';
+import { LatestRequestGuard, shouldRefreshForClockTick } from '../utils/requestGuard';
 
 // Hunstanton departures go from Stand A and Stand B (Bay 1 is arrivals-only)
 const HUNSTANTON_STANDS = ['2900H5315', '2900H5314'];
@@ -20,13 +20,54 @@ const DESTINATION_STOPS: Record<string, string[]> = {
 
 const STALE_AFTER_MS = 30 * 60 * 1000;
 
+/** What one card shows. */
+interface CardTimes {
+  departures: BusDeparture[];
+  firstTomorrow: BusDeparture | null;
+  /** False when a stand's timetable is missing, so there may be buses we don't know about. */
+  allLoaded: boolean;
+}
+
+const NOTHING_LOADED: CardTimes = { departures: [], firstTomorrow: null, allLoaded: false };
+
+/** Timetables by stand. A stand that did not load is left out, never an empty timetable. */
+type Timetables = Record<string, StopDepartures>;
+
+async function loadTimetables(stands: string[], today: string, signal: AbortSignal): Promise<Timetables> {
+  const timetables: Timetables = {};
+  await Promise.all(
+    stands.map(async (code) => {
+      const timetable = await getLiveDepartures(code, signal, { full: true }).catch(() => null);
+      // Just after midnight, a server clock a little behind ours still sends yesterday's.
+      if (timetable && timetable.date >= today) timetables[code] = timetable;
+    }),
+  );
+  return timetables;
+}
+
+function cardTimes(
+  stands: string[],
+  timetables: Timetables,
+  wanted: (dep: BusDeparture) => boolean = () => true,
+): CardTimes {
+  const loaded = stands.flatMap((code) => timetables[code] ?? []);
+  const byTime = (a: BusDeparture, b: BusDeparture) => a.aimed_departure_time.localeCompare(b.aimed_departure_time);
+  return {
+    departures: loaded.flatMap((stop) => Object.values(stop.departures).flat()).filter(wanted).sort(byTime),
+    firstTomorrow: loaded.flatMap((stop) => stop.tomorrow ?? []).filter(wanted).sort(byTime)[0] ?? null,
+    allLoaded: loaded.length === stands.length,
+  };
+}
+
+function goesToLynn(dep: BusDeparture): boolean {
+  const direction = dep.direction.toLowerCase();
+  return direction.includes('lynn') || direction.includes('king');
+}
+
 export function useBusDepartures(targetDestination: string) {
-  const [hunstantonDepartures, setHunstantonDepartures] = useState<BusDeparture[]>([]);
-  const [kingsLynnDepartures, setKingsLynnDepartures] = useState<BusDeparture[]>([]);
-  const [hunstantonFirstTomorrow, setHunstantonFirstTomorrow] = useState<BusDeparture | null>(null);
-  const [kingsLynnFirstTomorrow, setKingsLynnFirstTomorrow] = useState<BusDeparture | null>(null);
+  const [hunstanton, setHunstanton] = useState(NOTHING_LOADED);
+  const [kingsLynn, setKingsLynn] = useState(NOTHING_LOADED);
   const [isLoading, setIsLoading] = useState(true);
-  const [error, setError] = useState<string | null>(null);
   const [lastSync, setLastSync] = useState<string | null>(null);
   const [alerts, setAlerts] = useState<Alert[]>([]);
 
@@ -38,101 +79,67 @@ export function useBusDepartures(targetDestination: string) {
     const now = new Date();
     return { date: ukDate(now), time: ukTimeHHMM(now) };
   });
-  const lastFetchRef = useRef<{ at: number; date: string }>({ at: 0, date: '' });
+  // The last time every stand was asked for, what has loaded since, and whether any is
+  // still missing. Only a fetch with nothing missing counts as done.
+  const lastFetchRef = useRef<{ at: number; date: string; timetables: Timetables; incomplete: boolean }>({
+    at: 0,
+    date: '',
+    timetables: {},
+    incomplete: false,
+  });
   const hunstantonCurrentIndex = useMemo(
-    () => findNextIndex(hunstantonDepartures, ukClock.time, ukClock.date),
-    [hunstantonDepartures, ukClock.time, ukClock.date],
+    () => findNextIndex(hunstanton.departures, ukClock.time, ukClock.date),
+    [hunstanton.departures, ukClock.time, ukClock.date],
   );
   const kingsLynnCurrentIndex = useMemo(
-    () => findNextIndex(kingsLynnDepartures, ukClock.time, ukClock.date),
-    [kingsLynnDepartures, ukClock.time, ukClock.date],
+    () => findNextIndex(kingsLynn.departures, ukClock.time, ukClock.date),
+    [kingsLynn.departures, ukClock.time, ukClock.date],
   );
 
-  function earliest(deps: BusDeparture[]): BusDeparture | null {
-    return [...deps].sort((a, b) => a.aimed_departure_time.localeCompare(b.aimed_departure_time))[0] ?? null;
-  }
+  // Fetch every stand or, with onlyMissing, quietly try again for the ones that did not load.
+  const fetchBuses = useCallback(async (onlyMissing = false) => {
+    // No direction filter needed for King's Lynn — stand selection determines the destination.
+    const kingsLynnStands = DESTINATION_STOPS[targetDestination] ?? [];
+    const stands = [...HUNSTANTON_STANDS, ...kingsLynnStands];
 
-  const fetchBuses = useCallback(async () => {
     await requestGuard.run(
       async (handle) => {
-        // Hunstanton: fetch both departure stands in parallel, filter for King's Lynn bound
-        const hunstantonResults = await Promise.all(
-          HUNSTANTON_STANDS.map((code) =>
-            getLiveDepartures(code, handle.signal, { full: true })
-              .then((data) => ({ ok: true as const, data }))
-              .catch((err) => ({ ok: false as const, err }))
-          )
-        );
-        if (!handle.isCurrent() || hunstantonResults.some((r) => !r.ok && isAbortError(r.err))) {
-          return;
+        if (!onlyMissing) {
+          const startedAt = new Date();
+          lastFetchRef.current = { at: startedAt.getTime(), date: ukDate(startedAt), timetables: {}, incomplete: false };
         }
+        const fetched = lastFetchRef.current;
+        fetched.incomplete = false; // until the answers are in, so a tick never interrupts this fetch
 
-        const hunstantonSuccesses = hunstantonResults.filter((r) => r.ok);
-        const hunstantonBuses: BusDeparture[] = [];
-        const hunstantonTomorrow: BusDeparture[] = [];
-        const toLynn = (dep: BusDeparture) => dep.direction.toLowerCase().includes('lynn') || dep.direction.toLowerCase().includes('king');
-        for (const result of hunstantonResults) {
-          if (result.ok) {
-            for (const lineBuses of Object.values(result.data.departures)) {
-              hunstantonBuses.push(...lineBuses.filter(toLynn));
-            }
-            hunstantonTomorrow.push(...(result.data.tomorrow ?? []).filter(toLynn));
-          }
-        }
+        const missing = stands.filter((code) => !fetched.timetables[code]);
+        const loaded = await loadTimetables(missing, fetched.date, handle.signal);
+        if (!handle.isCurrent()) return;
 
-        // King's Lynn: fetch relevant stands in parallel, merge results.
-        // No direction filter needed — stand selection determines the destination.
-        const stands = DESTINATION_STOPS[targetDestination] ?? [];
-        const standResults = await Promise.all(
-          stands.map((code) =>
-            getLiveDepartures(code, handle.signal, { full: true })
-              .then((data) => ({ ok: true as const, data }))
-              .catch((err) => ({ ok: false as const, err }))
-          )
-        );
-        if (!handle.isCurrent() || standResults.some((r) => !r.ok && isAbortError(r.err))) {
-          return;
-        }
+        Object.assign(fetched.timetables, loaded);
+        fetched.incomplete = stands.some((code) => !fetched.timetables[code]);
 
-        const klSuccesses = standResults.filter((r) => r.ok);
-        const allKLBuses: BusDeparture[] = [];
-        const klTomorrow: BusDeparture[] = [];
-        for (const result of standResults) {
-          if (result.ok) {
-            for (const lineBuses of Object.values(result.data.departures)) {
-              allKLBuses.push(...lineBuses);
-            }
-            klTomorrow.push(...(result.data.tomorrow ?? []));
-          }
-        }
+        // When trying again, leave a card alone unless it gained something. A new list would
+        // move someone who is looking at a later bus back to the next one.
+        const gained = (codes: string[]) => !onlyMissing || codes.some((code) => loaded[code]);
+        if (gained(HUNSTANTON_STANDS)) setHunstanton(cardTimes(HUNSTANTON_STANDS, fetched.timetables, goesToLynn));
+        if (gained(kingsLynnStands)) setKingsLynn(cardTimes(kingsLynnStands, fetched.timetables));
 
-        setHunstantonFirstTomorrow(earliest(hunstantonTomorrow));
-        hunstantonBuses.sort((a, b) => a.aimed_departure_time.localeCompare(b.aimed_departure_time));
-        setHunstantonDepartures(hunstantonBuses);
-
-        setKingsLynnFirstTomorrow(earliest(klTomorrow));
-        allKLBuses.sort((a, b) => a.aimed_departure_time.localeCompare(b.aimed_departure_time));
-        setKingsLynnDepartures(allKLBuses);
-
-        // If ALL fetches failed, show error instead of misleading "no buses"
-        if (hunstantonSuccesses.length === 0 && klSuccesses.length === 0) {
-          setError('Could not load bus times. Check your connection and try again.');
-        } else {
-          const now = new Date();
-          const currentDate = ukDate(now);
+        const now = new Date();
+        setUkClock({ date: ukDate(now), time: ukTimeHHMM(now) });
+        if (!fetched.incomplete) {
           setLastSync(now.toLocaleTimeString('en-GB', { hour: 'numeric', minute: '2-digit', hour12: true, timeZone: 'Europe/London' }));
-          lastFetchRef.current = { at: now.getTime(), date: currentDate };
-          setUkClock({ date: currentDate, time: ukTimeHHMM(now) });
         }
       },
       {
         onStart: () => {
-          setIsLoading(true);
-          setError(null);
+          if (!onlyMissing) setIsLoading(true);
         },
         onError: (err) => {
-          setError('Could not load bus times. Please try again.');
+          // A failed request never gets here, so this is a fault of ours: start again on the next tick.
           console.error(err);
+          lastFetchRef.current = { ...lastFetchRef.current, timetables: {}, incomplete: true };
+          setHunstanton(NOTHING_LOADED);
+          setKingsLynn(NOTHING_LOADED);
         },
         onFinish: () => {
           setIsLoading(false);
@@ -163,6 +170,7 @@ export function useBusDepartures(targetDestination: string) {
 
   // Tick the clock every 30s and refresh immediately when the UK calendar day rolls over.
   // When the tab comes back into view, also re-fetch if the data is old (phones keep tabs alive).
+  // While a timetable is missing, every tick tries again for it.
   useEffect(() => {
     const syncClock = (checkStaleAge: boolean) => {
       const now = new Date();
@@ -171,6 +179,8 @@ export function useBusDepartures(targetDestination: string) {
       if (shouldRefreshForClockTick(lastFetchRef.current, now.getTime(), currentDate, checkStaleAge, STALE_AFTER_MS)) {
         void fetchBuses();
         void fetchAlerts();
+      } else if (lastFetchRef.current.incomplete) {
+        void fetchBuses(true);
       }
     };
     const interval = setInterval(() => syncClock(false), 30_000);
@@ -190,5 +200,12 @@ export function useBusDepartures(targetDestination: string) {
     void fetchAlerts();
   }, [fetchBuses, fetchAlerts]);
 
-  return { hunstantonDepartures, kingsLynnDepartures, hunstantonCurrentIndex, kingsLynnCurrentIndex, hunstantonFirstTomorrow, kingsLynnFirstTomorrow, isLoading, error, lastSync, alerts, refresh };
+  return {
+    hunstanton: { ...hunstanton, currentIndex: hunstantonCurrentIndex },
+    kingsLynn: { ...kingsLynn, currentIndex: kingsLynnCurrentIndex },
+    isLoading,
+    lastSync,
+    alerts,
+    refresh,
+  };
 }

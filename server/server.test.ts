@@ -5,6 +5,8 @@ import type { AddressInfo } from 'node:net';
 import path from 'node:path';
 import { createApp, parsePositiveInt, parseTrustProxyHops } from '../server.js';
 import type { CreateAppOptions } from '../server.js';
+import { _testUtils } from './departures.js';
+import type { BusDeparture, StopDepartures } from './departures.js';
 
 async function withServer(
   options: CreateAppOptions,
@@ -448,3 +450,83 @@ for (const [name, limits] of [
     });
   });
 }
+
+const HUNSTANTON_STAND_A = '2900H5315';
+
+/** Put a timetable for one day in the server's cache. */
+function cacheTimetable(date: string, departures: Record<string, BusDeparture[]>): void {
+  _testUtils.setCacheEntry(HUNSTANTON_STAND_A, {
+    data: { atcocode: HUNSTANTON_STAND_A, name: 'Hunstanton Bus Station (Stand A)', departures, tomorrow: [] },
+    expires: new Date(`${date}T23:59:59Z`).getTime(),
+    date,
+  });
+}
+
+function bus36At(time: string, date: string): BusDeparture {
+  return {
+    line: '36',
+    direction: "King's Lynn",
+    aimed_departure_time: time,
+    expected_departure_time: time,
+    best_departure_estimate: time,
+    date,
+  };
+}
+
+/** Check the departures API at one moment, with and without ?full=true. */
+async function eachDeparturesResponse(
+  check: (res: Response, body: Partial<StopDepartures> & { error?: string }) => void
+): Promise<void> {
+  await withServer({}, async (baseUrl) => {
+    for (const query of ['?full=true', '']) {
+      const res = await fetch(`${baseUrl}/api/departures/${HUNSTANTON_STAND_A}${query}`);
+      assert.equal(res.headers.get('cache-control'), 'no-store');
+      check(res, (await res.json()) as Partial<StopDepartures> & { error?: string });
+    }
+  });
+}
+
+test('departures: a timetable that never loaded is a 503, not an empty list', async (t) => {
+  t.after(() => _testUtils.reset());
+  _testUtils.reset();
+
+  await eachDeparturesResponse((res, body) => {
+    assert.equal(res.status, 503);
+    assert.deepEqual(body, { error: 'Timetable not loaded yet' });
+  });
+});
+
+test("departures: yesterday's timetable just after midnight is a 503, not an empty list", async (t) => {
+  t.mock.timers.enable({ apis: ['Date'], now: new Date('2026-12-07T00:00:20Z') });
+  t.after(() => _testUtils.reset());
+  cacheTimetable('2026-12-06', { '36': [bus36At('07:35', '2026-12-06')] });
+
+  await eachDeparturesResponse((res, body) => {
+    assert.equal(res.status, 503);
+    assert.deepEqual(body, { error: 'Timetable not loaded yet' });
+  });
+});
+
+test("departures: today's timetable is a 200 that says which day it is for", async (t) => {
+  t.mock.timers.enable({ apis: ['Date'], now: new Date('2026-12-07T00:00:20Z') });
+  t.after(() => _testUtils.reset());
+  cacheTimetable('2026-12-07', { '36': [bus36At('07:35', '2026-12-07')] });
+
+  await eachDeparturesResponse((res, body) => {
+    assert.equal(res.status, 200);
+    assert.equal(body.date, '2026-12-07');
+    assert.equal(body.departures?.['36']?.[0]?.aimed_departure_time, '07:35');
+  });
+});
+
+test('departures: a day that loaded and has no buses is a 200 with an empty list', async (t) => {
+  t.mock.timers.enable({ apis: ['Date'], now: new Date('2026-12-25T10:00:00Z') });
+  t.after(() => _testUtils.reset());
+  cacheTimetable('2026-12-25', {});
+
+  await eachDeparturesResponse((res, body) => {
+    assert.equal(res.status, 200);
+    assert.equal(body.date, '2026-12-25');
+    assert.deepEqual(body.departures, {});
+  });
+});

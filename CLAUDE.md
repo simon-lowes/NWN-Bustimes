@@ -16,6 +16,7 @@ Built for an elderly relative (83) — clarity and correctness are paramount.
 
 ## Architecture
 - `server.ts` — Express entry point: `POST /api/ai/ask`, `GET /api/departures/:atcocode`, `GET /api/alerts`, static file serving. Server blocks startup until timetable cache is populated.
+  - `/api/departures/:atcocode` answers 503 until that stand's timetable for today has loaded. A 200 always carries the `date` it is for, so an empty list in a 200 really means no buses today.
 - `server/departures.ts` — **Timetable-only** data layer:
   - Scrapes bustimes.org HTML for timetable data (parse5 + css-select + domutils; cheerio was dropped because it pins vulnerable versions of these). The departures page is paginated (~12 rows): the scraper starts at `time=00:00` and follows "Later" links while they stay on today's date, so the cache holds the whole day. Times are padded to `HH:MM` at scrape time.
   - 4-hour TTL cache, also refreshed when the UK date changes; serves stale data on expiry until refresh succeeds. Background refresh triggers on expiry detection (checked every 60s) + startup.
@@ -30,7 +31,8 @@ Built for an elderly relative (83) — clarity and correctness are paramount.
   - Temperature 0.2 for consistent factual responses; 30s Gemini API timeout
   - Google Maps tool enabled (walking directions); Google Search disabled (was source of hallucinations)
 - `src/services/transportApi.ts` — Thin fetch wrapper for departures + alerts (15s timeout on departures)
-- `src/hooks/useBusDepartures.ts` — On-demand fetch (no server polling): fetches on mount/destination change/manual refresh, and when the tab becomes visible with data over 30 min old or from a previous day. The "next bus" index is derived from a local clock that ticks every 30s, so an open page never points at a departed bus. Tracks individual fetch failures — shows error when ALL fetches fail instead of misleading "no buses".
+- `src/hooks/useBusDepartures.ts` — On-demand fetch (no server polling): fetches on mount/destination change/manual refresh, and when the tab becomes visible with data over 30 min old or from a previous day. The "next bus" index is derived from a local clock that ticks every 30s, so an open page never points at a departed bus. A fetch counts as done only when every stand loaded. Until then each tick quietly asks again for the missing stands (no spinner, and cards with nothing new are left alone). A timetable dated before the page's UK date counts as missing, because phone and server clocks differ by a few seconds at midnight.
+- `src/components/BusCard.tsx` — Says "no buses today", "last bus today" or "n of m buses today" only when `allLoaded` is true. Otherwise it says the times could not be loaded or, if some of its stands loaded, shows the buses it knows about and says that some may be missing.
 - `src/hooks/useAiAssistant.ts` — AI chat with AbortController + `clearResponse()` for full state reset
 - `src/components/ErrorBoundary.tsx` — React error boundary
 
@@ -107,7 +109,11 @@ Built for an elderly relative (83) — clarity and correctness are paramount.
 - That header can only be trusted on requests that came through Cloudflare: anyone who can reach the server directly can send any value and avoid every per-visitor limit. Keep Cloudflare's "Remove visitor IP headers" setting off, or everyone shares one counter again.
 - To check this on the live site, run `curl -sI https://bustimes.simonlowes.cloud/api/alerts | grep -i ratelimit-remaining` on home Wi-Fi. If it says less than 299, wait a minute and run it again. Once it says 299, run it on mobile data within a minute, without opening the site on the phone first. It must say 299 again; 298 or less means the two share one counter.
 
+### 25 December 2026
+- An empty list must never stand for "not loaded". The server, API, hook and card all used one for both, so a failed load read as "There are no buses from here today."
+- One success is not "loaded". The hook recorded a fetch as done when any stand worked, so the missing stands were never asked for again.
+
 ## CI and Dependabot
-- `smoke-test.yml` runs lint (tsc), build and unit tests (`npm test`, `node:test` files in `server/*.test.ts`) on every PR.
+- `smoke-test.yml` runs lint (tsc), build and unit tests (`npm test`, `node:test` files in `server/*.test.ts` and `src/*/*.test.tsx`) on every PR. The hook tests run the real hook in React with a few stubbed browser globals, so there is no jsdom.
 - `dependabot-auto-merge.yml` approves and enables auto-merge for non-major Dependabot bumps. `gh pr merge --auto` needs branch protection on `main` with `smoke` as a required check; without it the step fails with "Protected branch rules not configured" and nothing merges.
 - A Claude-based `claude-review` job used to run in that workflow. It was removed in September 2026 after failing on every PR since July (expired `CLAUDE_CODE_OAUTH_TOKEN`, plus upstream bugs) with nothing depending on it. The `CLAUDE_CODE_OAUTH_TOKEN` secret can be deleted. To bring it back, see https://code.claude.com/docs/en/github-actions.

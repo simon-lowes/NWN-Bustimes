@@ -17,6 +17,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Fixed
 
+- **"There are no buses from here today." when the timetable had not loaded.** This showed after midnight on a page left open, when one stand's request failed, and when bustimes.org was down as the server started. `/api/departures/:atcocode` now answers 503 until that stand's timetable for today has loaded, and the card says the bus times could not be loaded. If only some of a card's stands loaded, it shows the buses it has and says that some may be missing. The page tries again every 30 seconds until it has every stand, without clearing the cards.
+- **Yesterday's buses stayed up after midnight** if the phone's clock was slightly ahead of the server's. Each timetable now says which day it is for, and the page asks again until it has today's.
 - **Network errors displayed as "no buses" instead of error message** — `.catch(() => null)` on departure fetches silently swallowed network failures, showing "No buses running right now" on bad wifi instead of an error. Now tracks fetch successes and shows connection error when all fetches fail.
 - **Gemini claiming "live data" / "real-time data"** — system prompt said "VERIFIED LIVE DEPARTURE DATA" which Gemini parroted. Reworded to "SCHEDULED TIMETABLE DATA".
 - **Non-deterministic AI answers** — no temperature was set (defaulted to 1.0). Set to 0.2 for consistent factual responses.

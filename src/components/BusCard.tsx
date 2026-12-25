@@ -9,12 +9,13 @@ interface BusCardProps {
   departures: BusDeparture[];
   currentIndex: number;
   firstTomorrow?: BusDeparture | null;
+  /** False when some of the timetable did not load, so there may be buses missing from `departures`. */
+  allLoaded: boolean;
   isLoading: boolean;
-  error: string | null;
   delay?: number;
 }
 
-export function BusCard({ title, subtitle, departures, currentIndex, firstTomorrow, isLoading, error, delay = 0 }: BusCardProps) {
+export function BusCard({ title, subtitle, departures, currentIndex, firstTomorrow, allLoaded, isLoading, delay = 0 }: BusCardProps) {
   // currentIndex === departures.length means every bus today has already left.
   const allGone = departures.length > 0 && currentIndex >= departures.length;
   const startIndex = allGone ? departures.length - 1 : currentIndex;
@@ -31,9 +32,12 @@ export function BusCard({ title, subtitle, departures, currentIndex, firstTomorr
   // Using UTC here is off-by-one during the BST 00:00–01:00 window.
   const today = new Intl.DateTimeFormat('en-CA', { timeZone: 'Europe/London' }).format(new Date());
 
+  // Never let a list that may be missing buses sound like all of them.
+  const known = allLoaded ? '' : ' that we know about';
+
   const tomorrowLine = firstTomorrow && (
     <p className="text-xl text-brown mt-3 mb-0">
-      The first bus tomorrow leaves at <strong>{formatTime12h(firstTomorrow.best_departure_estimate)}</strong> — Bus {firstTomorrow.line}.
+      The first bus tomorrow{known} leaves at <strong>{formatTime12h(firstTomorrow.best_departure_estimate)}</strong> — Bus {firstTomorrow.line}.
     </p>
   );
 
@@ -43,7 +47,7 @@ export function BusCard({ title, subtitle, departures, currentIndex, firstTomorr
   // Label changes based on position
   let timeLabel: string;
   if (selectedIndex === currentIndex) {
-    timeLabel = 'Your next bus leaves at';
+    timeLabel = allLoaded ? 'Your next bus leaves at' : 'The next bus that we know about leaves at';
   } else if (selectedIndex < currentIndex) {
     timeLabel = 'Earlier bus was at';
   } else {
@@ -65,8 +69,10 @@ export function BusCard({ title, subtitle, departures, currentIndex, firstTomorr
           <div className="text-amber font-medium text-xl animate-pulse py-8" role="status" aria-live="polite">
             <span className="inline-block animate-spin mr-3">☀️</span> Checking bus times...
           </div>
-        ) : error ? (
-          <div className="text-coral font-medium text-xl py-8" role="alert">{error}</div>
+        ) : departures.length === 0 && !allLoaded ? (
+          <div className="text-coral font-medium text-xl py-8" role="alert">
+            Could not load bus times. We will try again in a moment. If this keeps happening, check your internet connection.
+          </div>
         ) : departures.length === 0 ? (
           <div className="py-8">
             <p className="text-brown/80 text-xl m-0">There are no buses from here today.</p>
@@ -74,10 +80,20 @@ export function BusCard({ title, subtitle, departures, currentIndex, firstTomorr
           </div>
         ) : (
           <div>
+            {!allLoaded && (
+              <div className="last-bus-callout mb-6" role="status">
+                <p className="text-xl font-semibold text-brown m-0">
+                  Some bus times did not load, so some buses may not be shown. We will try again in a moment.
+                </p>
+              </div>
+            )}
+
             {allGone && (
               <div className="last-bus-callout mb-6" role="status">
                 <p className="text-xl font-semibold text-brown m-0">
-                  There are no more buses today. The last one has already left.
+                  {allLoaded
+                    ? 'There are no more buses today. The last one has already left.'
+                    : 'The buses that we know about today have all left.'}
                 </p>
                 {tomorrowLine}
               </div>
@@ -124,7 +140,7 @@ export function BusCard({ title, subtitle, departures, currentIndex, firstTomorr
 
                 {/* Position indicator */}
                 <p className="text-center text-sm text-brown/50 mt-2">
-                  {selectedIndex + 1} of {departures.length} buses today
+                  {selectedIndex + 1} of {departures.length} buses today{known}
                 </p>
               </div>
             )}
@@ -132,7 +148,7 @@ export function BusCard({ title, subtitle, departures, currentIndex, firstTomorr
             {lastBus && lastBus !== selectedBus && !allGone && (
               <div className="last-bus-callout">
                 <p className="text-xl font-medium text-brown m-0 flex items-center gap-2">
-                  The last bus today leaves at {formatTime12h(lastBus.best_departure_estimate)} — Bus {lastBus.line}
+                  The last bus today{known} leaves at {formatTime12h(lastBus.best_departure_estimate)} — Bus {lastBus.line}
                   {lastBus.date > today && (
                     <span className="bg-coral text-white text-sm font-semibold px-3 py-1 rounded-full">Tomorrow</span>
                   )}

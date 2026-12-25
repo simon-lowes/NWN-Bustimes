@@ -16,6 +16,11 @@ export interface BusDeparture {
 export interface StopDepartures {
   atcocode: string;
   name: string;
+  /**
+   * UK date the timetable is for. Missing when today's timetable has not loaded: empty
+   * `departures` with a date means no buses today, without one it means we don't know.
+   */
+  date?: string;
   departures: {
     [line: string]: BusDeparture[];
   };
@@ -369,7 +374,8 @@ export function getStopsDueForRefresh(now: Date = new Date()): string[] {
 let backgroundJobsStarted = false;
 
 /**
- * Get departures for a stop. Timetable only.
+ * Get departures for a stop. Timetable only. The result has no `date` when today's
+ * timetable has not loaded.
  */
 export async function getDepartures(
   atcocode: string,
@@ -404,12 +410,13 @@ export async function getDepartures(
     const tomorrow = timetableEntry.data.tomorrow?.filter((dep) => dep.date > today);
     return {
       ...timetableEntry.data,
+      date: timetableEntry.date,
       departures,
       ...(tomorrow !== undefined ? { tomorrow } : {}),
     };
   }
 
-  return filterPastDepartures(timetableEntry.data, now);
+  return { ...filterPastDepartures(timetableEntry.data, now), date: timetableEntry.date };
 }
 
 /**
