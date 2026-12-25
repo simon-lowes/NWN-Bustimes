@@ -20,14 +20,14 @@ Built for an elderly relative (83) — clarity and correctness are paramount.
 - `server/departures.ts` — **Timetable-only** data layer:
   - Scrapes bustimes.org HTML for timetable data (parse5 + css-select + domutils; cheerio was dropped because it pins vulnerable versions of these). The departures page is paginated (~12 rows): the scraper starts at `time=00:00` and follows "Later" links while they stay on today's date, so the cache holds the whole day. Times are padded to `HH:MM` at scrape time.
   - 4-hour TTL cache, also refreshed when the UK date changes; serves stale data on expiry until refresh succeeds. Background refresh triggers on expiry detection (checked every 60s) + startup.
-  - `getDepartureSummary()` builds plain-text summary injected into every AI prompt
+  - `getDepartureSummary()` builds plain-text summary injected into every AI prompt. "No departure data loaded" means not loaded; "No buses are scheduled from this stop today" means loaded and empty. An empty `tomorrow` can also mean that page failed to load, so the summary never says there are no buses tomorrow.
   - `STAND_DESTINATIONS` maps ATCO codes to human-readable destination labels (critical for AI context — scraped direction text is misleading)
   - Alerts disabled (returns `[]`) — will re-enable when reliable confirmation method found
   - **All live data code (nextbuses.mobi, live cache, alert detection, cooldowns) removed.** See git commit `0f263c2` for full implementation.
 - `server/aiService.ts` — Gemini integration:
   - `getUkTime()` fetches authoritative UK time from worldtimeapi.org (3s timeout, fallback to server clock)
   - `askBusQuestion()` injects departure summary + verified UK time into every prompt
-  - System instruction: data is "scheduled timetable data" (never "live"); "No departure data loaded" means it did not load (suggest refreshing), "No buses are scheduled from this stop today" means it loaded and there are none (don't); no first bus tomorrow means we don't know, not "none tomorrow"; never say "no more buses" without citing last departed bus. The first two quote `formatStopSummary()`, so change both together.
+  - System instruction: data is "scheduled timetable data" (never "live"); "No departure data loaded" means "may not have loaded" not "no buses"; "No buses are scheduled from this stop today" means there are none, so it must not suggest refreshing; never say "no more buses" without citing last departed bus
   - Temperature 0.2 for consistent factual responses; 30s Gemini API timeout
   - Google Maps tool enabled (walking directions); Google Search disabled (was source of hallucinations)
 - `src/services/transportApi.ts` — Thin fetch wrapper for departures + alerts (15s timeout on departures)
@@ -111,7 +111,7 @@ Built for an elderly relative (83) — clarity and correctness are paramount.
 - To check this on the live site, run `curl -sI https://bustimes.simonlowes.cloud/api/alerts | grep -i ratelimit-remaining` on home Wi-Fi. If it says less than 299, wait a minute and run it again. Once it says 299, run it on mobile data within a minute, without opening the site on the phone first. It must say 299 again; 298 or less means the two share one counter.
 
 ### 25 December 2026
-- An empty list must never stand for "not loaded". The server, API, hook and card all used one for both, so a failed load read as "There are no buses from here today."
+- An empty list must never stand for "not loaded". The server, API, hook and card all used one for both, so a failed load read as "There are no buses from here today." The AI summary had it the other way round: on Christmas Day every stand had loaded with no buses, but the assistant was told that nothing had loaded.
 - One success is not "loaded". The hook recorded a fetch as done when any stand worked, so the missing stands were never asked for again.
 
 ## CI and Dependabot
