@@ -446,13 +446,14 @@ export function formatStopSummary(
     return `${header}: No departure data loaded for this stop.`;
   }
 
+  // `tomorrow` is also empty when that page failed to load, so never say there are none.
   const first = validTomorrow[0];
-  const firstTomorrow = first ? ` The first bus tomorrow is Route ${first.line} at ${first.aimed_departure_time}.` : '';
+  const firstTomorrow = first
+    ? ` The first bus tomorrow is Route ${first.line} at ${first.aimed_departure_time}.`
+    : " Tomorrow's buses are not known.";
   if (todayFull.length === 0) {
-    if (first) return `${header}: No buses are scheduled from this stop today.${firstTomorrow}`;
-    // `tomorrow` is also empty when that page failed to load, so say nothing certain about it.
-    return loaded
-      ? `${header}: No buses are scheduled from this stop today. Tomorrow's buses are not known.`
+    return loaded || first
+      ? `${header}: No buses are scheduled from this stop today.${firstTomorrow}`
       : `${header}: No departure data loaded for this stop.`;
   }
   if (todayUpcoming.length === 0) {
