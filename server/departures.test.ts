@@ -186,6 +186,10 @@ test('summary: a stand that loaded and has no buses is told apart from one that 
   assert.equal(others.length, 5);
   for (const stand of others) assert.match(stand, /No departure data loaded/);
 
+  // Just after midnight, Christmas Day's empty timetable must not count as Boxing Day's.
+  const [afterMidnight = ''] = (await getDepartureSummary(new Date('2026-12-26T00:01:00Z'))).split('\n\n');
+  assert.match(afterMidnight, /Stand A.*: No departure data loaded for this stop\.$/);
+
   _testUtils.reset();
 });
 
