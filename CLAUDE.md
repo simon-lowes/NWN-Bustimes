@@ -33,6 +33,7 @@ Built for an elderly relative (83) — clarity and correctness are paramount.
 - `src/services/transportApi.ts` — Thin fetch wrapper for departures + alerts (15s timeout on departures)
 - `src/hooks/useBusDepartures.ts` — On-demand fetch (no server polling): fetches on mount/destination change/manual refresh, and when the tab becomes visible with data over 30 min old or from a previous day. The "next bus" index is derived from a local clock that ticks every 30s, so an open page never points at a departed bus. A fetch counts as done only when every stand loaded. Until then each tick quietly asks again for the missing stands (no spinner, and cards with nothing new are left alone). A timetable dated before the page's UK date counts as missing, because phone and server clocks differ by a few seconds at midnight.
 - `src/components/BusCard.tsx` — Says "no buses today", "last bus today" or "n of m buses today" only when `allLoaded` is true. Otherwise it says the times could not be loaded or, if some of its stands loaded, shows the buses it knows about and says that some may be missing.
+- `src/services/aiService.ts` — Sends only the chat turns the server uses: 500 characters or fewer (`server.ts`), last 20 counting the question (`server/aiService.ts`). Keep the three in step. The server refuses request bodies over 16 KB.
 - `src/hooks/useAiAssistant.ts` — AI chat with AbortController + `clearResponse()` for full state reset
 - `src/components/ErrorBoundary.tsx` — React error boundary
 

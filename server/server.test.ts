@@ -5,6 +5,8 @@ import type { AddressInfo } from 'node:net';
 import path from 'node:path';
 import { createApp, parsePositiveInt, parseTrustProxyHops } from '../server.js';
 import type { CreateAppOptions } from '../server.js';
+import { askBusQuestion } from '../src/services/aiService.js';
+import type { ChatMessage } from '../src/services/aiService.js';
 import { _testUtils } from './departures.js';
 import type { BusDeparture, StopDepartures } from './departures.js';
 
@@ -528,5 +530,40 @@ test('departures: a day that loaded and has no buses is a 200 with an empty list
     assert.equal(res.status, 200);
     assert.equal(body.date, '2026-12-25');
     assert.deepEqual(body.departures, {});
+  });
+});
+
+test('a long chat keeps working, and the AI still sees the same recent turns', async () => {
+  const chat: ChatMessage[] = [];
+  const mostRecent = (turns: ChatMessage[]) => turns.slice(-19); // plus the question: what server/aiService.ts keeps
+  let seenByAi: ChatMessage[] = [];
+  const options: CreateAppOptions = {
+    aiPerIpLimit: 1000,
+    aiVisitorDailyLimit: 1000,
+    aiGlobalDailyLimit: 1000,
+    askAi: async (_question, history = []) => {
+      seenByAi = mostRecent(history);
+      // The longest answer the server keeps as history, and now and then one that is just too long.
+      return { text: `Answer to question ${chat.length / 2 + 1} `.padEnd(chat.length % 10 === 0 ? 501 : 500, '.'), links: [] };
+    },
+  };
+
+  await withServer(options, async (baseUrl) => {
+    const realFetch = globalThis.fetch;
+    globalThis.fetch = (url, init) => realFetch(`${baseUrl}${url}`, init);
+    try {
+      for (let n = 1; n <= 50; n++) {
+        const question = `Question ${n} `.padEnd(500, '?');
+        const earlierTurns = chat.filter((turn) => turn.text.length <= 500);
+        // The page's own client, given the whole chat the way the page does.
+        const { text } = await askBusQuestion(question, chat).catch((err: Error) => {
+          throw new Error(`question ${n} was not answered: ${err.message}`);
+        });
+        assert.deepEqual(seenByAi, mostRecent(earlierTurns));
+        chat.push({ role: 'user', text: question }, { role: 'model', text });
+      }
+    } finally {
+      globalThis.fetch = realFetch;
+    }
   });
 });
