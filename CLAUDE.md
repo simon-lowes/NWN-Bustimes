@@ -27,7 +27,7 @@ Built for an elderly relative (83) — clarity and correctness are paramount.
 - `server/aiService.ts` — Gemini integration:
   - `getUkTime()` fetches authoritative UK time from worldtimeapi.org (3s timeout, fallback to server clock)
   - `askBusQuestion()` injects departure summary + verified UK time into every prompt
-  - System instruction: data is "scheduled timetable data" (never "live"); empty data means "may not have loaded" not "no buses"; never say "no more buses" without citing last departed bus
+  - System instruction: data is "scheduled timetable data" (never "live"); "No departure data loaded" means it did not load (suggest refreshing), "No buses are scheduled from this stop today" means it loaded and there are none (don't); no first bus tomorrow means we don't know, not "none tomorrow"; never say "no more buses" without citing last departed bus. The first two quote `formatStopSummary()`, so change both together.
   - Temperature 0.2 for consistent factual responses; 30s Gemini API timeout
   - Google Maps tool enabled (walking directions); Google Search disabled (was source of hallucinations)
 - `src/services/transportApi.ts` — Thin fetch wrapper for departures + alerts (15s timeout on departures)

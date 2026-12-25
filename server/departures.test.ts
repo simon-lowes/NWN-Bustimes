@@ -312,3 +312,51 @@ test('M-5: valid HTTP 200 with 0 departures (no-service day) is cached instead o
 
   _testUtils.reset();
 });
+
+/** Cache a day that loaded and has no buses. `tomorrow` is empty too, as when that page fails. */
+function cacheDayWithoutBuses(atcocode: string, date: string): void {
+  _testUtils.setCacheEntry(atcocode, {
+    data: mkStop(atcocode, date, []),
+    expires: new Date(`${date}T23:59:59Z`).getTime(),
+    date,
+  });
+}
+
+/** What the AI is told about one stand at `now`. */
+async function summaryFor(atcocode: string, now: string): Promise<string | undefined> {
+  const stands = (await getDepartureSummary(new Date(now))).split('\n\n');
+  return stands.find((stand) => stand.startsWith(STOP_NAMES[atcocode]!));
+}
+
+test('summary: a stand that loaded and has no buses today says so, and claims nothing about tomorrow', async (t) => {
+  t.after(() => _testUtils.reset());
+  _testUtils.reset();
+  cacheDayWithoutBuses('2900H5315', '2026-12-25');
+
+  assert.equal(
+    await summaryFor('2900H5315', '2026-12-25T10:00:00Z'),
+    "Hunstanton Bus Station (Stand A) (buses to King's Lynn): No buses are scheduled from this stop today.",
+  );
+});
+
+test('summary: a stand that did not load still says so when another stand has no buses', async (t) => {
+  t.after(() => _testUtils.reset());
+  _testUtils.reset();
+  cacheDayWithoutBuses('2900H5315', '2026-12-25');
+
+  assert.equal(
+    await summaryFor('2900H5314', '2026-12-25T10:00:00Z'),
+    'Hunstanton Bus Station (Stand B) (buses to Fakenham): No departure data loaded for this stop.',
+  );
+});
+
+test("summary: just after midnight, yesterday's day without buses does not count as today's", async (t) => {
+  t.after(() => _testUtils.reset());
+  _testUtils.reset();
+  cacheDayWithoutBuses('2900H5315', '2026-12-25');
+
+  assert.equal(
+    await summaryFor('2900H5315', '2026-12-26T00:01:00Z'),
+    "Hunstanton Bus Station (Stand A) (buses to King's Lynn): No departure data loaded for this stop.",
+  );
+});
