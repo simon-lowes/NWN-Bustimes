@@ -1,6 +1,6 @@
 {
   "name": "nwn-bustimes",
-  "description": "Real-time bus departures and connections for North West Norfolk",
+  "description": "Timetabled bus departures and connections for North West Norfolk",
   "private": true,
   "version": "0.1.0",
   "type": "module",

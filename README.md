@@ -1,6 +1,6 @@
 # Last Bus Connector - NW Norfolk
 
-Real-time bus departures and AI transit assistant for the North West Norfolk constituency. Covers Hunstanton, King's Lynn, Heacham, Snettisham, Dersingham, and surrounding areas.
+Bus times and an AI transit assistant for the North West Norfolk constituency. The times come from the published timetable, not live tracking. Covers Hunstanton, King's Lynn, Heacham, Snettisham, Dersingham, and surrounding areas.
 
 **Live:** [bustimes.simonlowes.cloud](https://bustimes.simonlowes.cloud)
 
@@ -8,14 +8,14 @@ Real-time bus departures and AI transit assistant for the North West Norfolk con
 
 - Shows upcoming bus departures for key stops (Hunstanton, King's Lynn)
 - AI assistant powered by Google Gemini answers natural language questions about bus routes, connections, and schedules
-- Uses Google Maps and Search grounding for accurate, real-time transit information
+- Uses Google Maps grounding for walking directions
 - Mobile-friendly dark UI
 
 ## Stack
 
 - **Frontend:** React 19, Vite, Tailwind CSS v4
 - **Backend:** Express (TypeScript via tsx)
-- **AI:** Google Gemini 2.5 Flash with Maps + Search grounding
+- **AI:** Google Gemini 2.5 Flash with Google Maps grounding
 - **Deployment:** Docker, Dokploy, Traefik, Cloudflare
 
 ## Run locally
