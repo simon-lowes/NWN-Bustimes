@@ -266,7 +266,7 @@ for (const [name, limits] of [
     const aiFinished = new Promise<void>((resolve) => { finish = resolve; });
     await withServer(
       {
-          aiPerIpLimit: 50,
+        aiPerIpLimit: 50,
         ...limits,
         askAi: async () => {
           started();
@@ -324,15 +324,18 @@ for (const [name, target] of [
     // The repo root has an index.html, so this works without a build
     const distPath = path.resolve(import.meta.dirname, '..');
     await withServer({ distPath }, async (baseUrl) => {
-      const remainingFor = async (visitorIp: string) => {
-        const res = await fetch(`${baseUrl}${target}`, { headers: productionHeaders(visitorIp) });
+      const remainingFor = async (headers: Record<string, string>) => {
+        const res = await fetch(`${baseUrl}${target}`, { headers });
         assert.equal(res.status, 200);
         await res.text();
         return Number(res.headers.get('ratelimit-remaining'));
       };
-      const fresh = await remainingFor('198.51.100.1');
-      assert.equal(await remainingFor('198.51.100.1'), fresh - 1);
-      assert.equal(await remainingFor('198.51.100.2'), fresh);
+      const fresh = await remainingFor(productionHeaders('198.51.100.1'));
+      assert.equal(await remainingFor(productionHeaders('198.51.100.1')), fresh - 1);
+      assert.equal(await remainingFor(productionHeaders('198.51.100.2')), fresh);
+      // Without the edge key, claiming another address doesn't give a new limit
+      assert.equal(await remainingFor({ 'CF-Connecting-IP': '198.51.100.3' }), fresh);
+      assert.equal(await remainingFor({ 'CF-Connecting-IP': '198.51.100.4' }), fresh - 1);
     });
   });
 }
@@ -372,6 +375,14 @@ for (const [name, headersFor] of [
     );
   });
 }
+
+test('a visit with the edge key but no visitor address is still served', async () => {
+  // Cloudflare's "Remove visitor IP headers" setting would leave the address out
+  await withServer({}, async (baseUrl) => {
+    const res = await fetch(`${baseUrl}/api/alerts`, { headers: { 'X-Edge-Key': EDGE_KEY } });
+    assert.equal(res.status, 200);
+  });
+});
 
 test('a malformed visitor address does not get its own daily limit', async () => {
   await withServer(

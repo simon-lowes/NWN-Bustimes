@@ -62,7 +62,7 @@ Built for an elderly relative (83) — clarity and correctness are paramount.
   - `AI_VISITOR_DAILY_LIMIT=50` (optional, default `50` valid AI requests per visitor per day; people on the same connection share it). Both daily limits start again at midnight UK time.
   - `AI_GLOBAL_DAILY_LIMIT=500` (optional, default `500` requests per day for all visitors together)
 - **Edge key:** a Cloudflare rule ("Bus site: secret key…", in Rules > Overview for `simonlowes.cloud`) adds a secret `X-Edge-Key` header to every https visit to this site. `server.ts` has only the key's SHA-256 (`EDGE_KEY_SHA256`), and trusts Cloudflare's `CF-Connecting-IP` only when the key is right. Visits without the key still work, but all share one set of rate limits. If the rule is deleted or its key changes, that means everyone.
-  - To change the key, put a new random value in the rule, put its SHA-256 (`printf %s "<key>" | sha256sum`) in `server.ts`, and deploy. Everyone shares one set of limits until the deploy is live. Never commit the key itself: this repo is public.
+  - To change the key, make a new one with `openssl rand -hex 32` (a short key could be worked out from its SHA-256). Put it in the rule, put its SHA-256 (`printf %s "<key>" | sha256sum`) in `server.ts`, and deploy. Everyone shares one set of limits until the deploy is live. Then run the check under 24 December 2026 below, because a wrong SHA-256 gives no error. Never commit the key itself: this repo is public.
 - **DNS:** Cloudflare A record → `<VPS_IP>`, orange cloud proxied
 - **SSL:** Traefik handles origin cert, Cloudflare handles edge
 - **Docker Swarm:** If a host reboot ever leaves `sudo docker service ls` showing `0/1` everywhere, check Swarm lock/service status in private ops notes.
