@@ -1,20 +1,25 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { createHash } from 'node:crypto';
 import http from 'node:http';
 import type { AddressInfo } from 'node:net';
 import path from 'node:path';
-import { createApp, parsePositiveInt, parseTrustProxyHops } from '../server.js';
+import { createApp, parsePositiveInt } from '../server.js';
 import type { CreateAppOptions } from '../server.js';
 import { askBusQuestion } from '../src/services/aiService.js';
 import type { ChatMessage } from '../src/services/aiService.js';
 import { _testUtils } from './departures.js';
 import type { BusDeparture, StopDepartures } from './departures.js';
 
+/** The tests' own edge key: the real one is a secret that only Cloudflare holds. */
+const EDGE_KEY = 'edge-key-for-tests';
+const EDGE_KEY_SHA256 = createHash('sha256').update(EDGE_KEY).digest('hex');
+
 async function withServer(
   options: CreateAppOptions,
   fn: (baseUrl: string) => Promise<void>
 ): Promise<void> {
-  const app = createApp(options);
+  const app = createApp({ edgeKeySha256: EDGE_KEY_SHA256, ...options });
   const server = http.createServer(app);
   await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
   const { port } = server.address() as AddressInfo;
@@ -26,20 +31,6 @@ async function withServer(
     );
   }
 }
-
-test('parseTrustProxyHops defaults to 2 and rejects invalid or out-of-range values', () => {
-  assert.equal(parseTrustProxyHops(undefined), 2);
-  assert.equal(parseTrustProxyHops(''), 2);
-  assert.equal(parseTrustProxyHops('   '), 2);
-  assert.equal(parseTrustProxyHops('0'), 0);
-  assert.equal(parseTrustProxyHops('1'), 1);
-  assert.equal(parseTrustProxyHops('2'), 2);
-  assert.equal(parseTrustProxyHops(' 3 '), 3);
-  assert.equal(parseTrustProxyHops('-1'), 2);
-  assert.equal(parseTrustProxyHops('abc'), 2);
-  assert.equal(parseTrustProxyHops('2hops'), 2);
-  assert.equal(parseTrustProxyHops('99'), 2);
-});
 
 test('parsePositiveInt validates positive integers and falls back safely', () => {
   assert.equal(parsePositiveInt(undefined, 500, 'AI_GLOBAL_DAILY_LIMIT'), 500);
@@ -106,47 +97,10 @@ test('unexpected server errors return clean 500 JSON with no stack trace or path
   });
 });
 
-test('trust proxy 2-hop topology isolates per-IP AI rate limit per real client behind Cloudflare', async () => {
-  let calls = 0;
-  await withServer(
-    {
-      trustProxyHops: 2,
-      aiPerIpLimit: 2,
-      aiGlobalDailyLimit: 50,
-      askAi: async () => {
-        calls++;
-        return { text: 'ok' };
-      },
-    },
-    async (baseUrl) => {
-      const sendFrom = (clientIp: string, cfEdgeIp = '172.70.0.1') =>
-        fetch(`${baseUrl}/api/ai/ask`, {
-          method: 'POST',
-          headers: {
-            'Content-Type': 'application/json',
-            'X-Forwarded-For': `${clientIp}, ${cfEdgeIp}`,
-          },
-          body: JSON.stringify({ question: 'Next bus?' }),
-        });
-
-      // Client A uses its 2 allowed requests per minute
-      assert.equal((await sendFrom('198.51.100.10')).status, 200);
-      assert.equal((await sendFrom('198.51.100.10')).status, 200);
-      // 3rd request from Client A is rate-limited
-      assert.equal((await sendFrom('198.51.100.10')).status, 429);
-
-      // Client B sharing the exact same Cloudflare edge IP still succeeds
-      assert.equal((await sendFrom('198.51.100.20')).status, 200);
-      assert.equal(calls, 3);
-    }
-  );
-});
-
 test('global AI daily limit caps distributed requests across distinct IPs', async () => {
   let calls = 0;
   await withServer(
     {
-      trustProxyHops: 2,
       aiPerIpLimit: 10,
       aiGlobalDailyLimit: 3,
       askAi: async () => {
@@ -155,15 +109,7 @@ test('global AI daily limit caps distributed requests across distinct IPs', asyn
       },
     },
     async (baseUrl) => {
-      const sendFrom = (clientIp: string) =>
-        fetch(`${baseUrl}/api/ai/ask`, {
-          method: 'POST',
-          headers: {
-            'Content-Type': 'application/json',
-            'X-Forwarded-For': `${clientIp}, 172.70.0.1`,
-          },
-          body: JSON.stringify({ question: 'Next bus?' }),
-        });
+      const sendFrom = (clientIp: string) => askFrom(baseUrl, clientIp);
 
       assert.equal((await sendFrom('198.51.100.1')).status, 200);
       assert.equal((await sendFrom('198.51.100.2')).status, 200);
@@ -183,7 +129,6 @@ test('per-IP limiter blocks an abusive client before it can exhaust the global A
   let calls = 0;
   await withServer(
     {
-      trustProxyHops: 2,
       aiPerIpLimit: 1,
       aiGlobalDailyLimit: 2,
       askAi: async () => {
@@ -192,15 +137,7 @@ test('per-IP limiter blocks an abusive client before it can exhaust the global A
       },
     },
     async (baseUrl) => {
-      const sendFrom = (clientIp: string) =>
-        fetch(`${baseUrl}/api/ai/ask`, {
-          method: 'POST',
-          headers: {
-            'Content-Type': 'application/json',
-            'X-Forwarded-For': `${clientIp}, 172.70.0.1`,
-          },
-          body: JSON.stringify({ question: 'Next bus?' }),
-        });
+      const sendFrom = (clientIp: string) => askFrom(baseUrl, clientIp);
 
       // Abusive client A gets 1 through, then blocked repeatedly by per-IP limiter
       assert.equal((await sendFrom('198.51.100.50')).status, 200);
@@ -254,13 +191,17 @@ test('malformed URLs are a 400, not a 500', async () => {
 });
 
 /**
- * Ask without Cloudflare's CF-Connecting-IP, so visitors are told apart by X-Forwarded-For.
- * For what production sends, use askInProduction().
+ * Headers as they reach Express in production. Cloudflare sets the visitor's address and the
+ * edge key. X-Forwarded-For most likely holds the same internal address for everyone.
  */
-function askFrom(baseUrl: string, clientIp: string, body: unknown = { question: 'Next bus?' }, signal?: AbortSignal) {
+function productionHeaders(visitorIp: string): Record<string, string> {
+  return { 'X-Forwarded-For': '10.0.0.2', 'CF-Connecting-IP': visitorIp, 'X-Edge-Key': EDGE_KEY };
+}
+
+function askFrom(baseUrl: string, visitorIp: string, body: unknown = { question: 'Next bus?' }, signal?: AbortSignal) {
   return fetch(`${baseUrl}/api/ai/ask`, {
     method: 'POST',
-    headers: { 'Content-Type': 'application/json', 'X-Forwarded-For': `${clientIp}, 172.70.0.1` },
+    headers: { 'Content-Type': 'application/json', ...productionHeaders(visitorIp) },
     body: JSON.stringify(body),
     signal,
   });
@@ -270,7 +211,6 @@ test('one visitor hits their own daily limit without using up the shared quota',
   let calls = 0;
   await withServer(
     {
-      trustProxyHops: 2,
       aiPerIpLimit: 50,
       aiVisitorDailyLimit: 2,
       aiGlobalDailyLimit: 3,
@@ -298,7 +238,7 @@ test('one visitor hits their own daily limit without using up the shared quota',
 
 test('invalid AI requests do not count towards the visitor daily limit', async () => {
   await withServer(
-    { trustProxyHops: 2, aiPerIpLimit: 50, aiVisitorDailyLimit: 1, askAi: async () => ({ text: 'ok' }) },
+    { aiPerIpLimit: 50, aiVisitorDailyLimit: 1, askAi: async () => ({ text: 'ok' }) },
     async (baseUrl) => {
       const invalid = [
         {},
@@ -326,8 +266,7 @@ for (const [name, limits] of [
     const aiFinished = new Promise<void>((resolve) => { finish = resolve; });
     await withServer(
       {
-        trustProxyHops: 2,
-        aiPerIpLimit: 50,
+          aiPerIpLimit: 50,
         ...limits,
         askAi: async () => {
           started();
@@ -354,7 +293,7 @@ test('AI_VISITOR_DAILY_LIMIT sets the visitor daily limit', async () => {
   const previous = process.env.AI_VISITOR_DAILY_LIMIT;
   process.env.AI_VISITOR_DAILY_LIMIT = '1';
   try {
-    await withServer({ trustProxyHops: 2, askAi: async () => ({ text: 'ok' }) }, async (baseUrl) => {
+    await withServer({ askAi: async () => ({ text: 'ok' }) }, async (baseUrl) => {
       assert.equal((await askFrom(baseUrl, '198.51.100.90')).status, 200);
       assert.equal((await askFrom(baseUrl, '198.51.100.90')).status, 429);
     });
@@ -364,31 +303,15 @@ test('AI_VISITOR_DAILY_LIMIT sets the visitor daily limit', async () => {
   }
 });
 
-/**
- * Headers as they most likely reach Express in production: X-Forwarded-For holds the same
- * internal address for everyone, so only CF-Connecting-IP differs between visitors.
- */
-function productionHeaders(visitorIp: string): Record<string, string> {
-  return { 'X-Forwarded-For': '10.0.0.2', 'CF-Connecting-IP': visitorIp };
-}
-
-function askInProduction(baseUrl: string, visitorIp: string) {
-  return fetch(`${baseUrl}/api/ai/ask`, {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json', ...productionHeaders(visitorIp) },
-    body: JSON.stringify({ question: 'Next bus?' }),
-  });
-}
-
 for (const [name, limits] of [
   ['daily', { aiPerIpLimit: 50, aiVisitorDailyLimit: 1 }],
   ['per-minute', { aiPerIpLimit: 1, aiVisitorDailyLimit: 50 }],
 ] as const) {
   test(`one visitor reaching their ${name} AI limit does not block another visitor`, async () => {
-    await withServer({ trustProxyHops: 2, ...limits, askAi: async () => ({ text: 'ok' }) }, async (baseUrl) => {
-      assert.equal((await askInProduction(baseUrl, '198.51.100.1')).status, 200);
-      assert.equal((await askInProduction(baseUrl, '198.51.100.1')).status, 429);
-      assert.equal((await askInProduction(baseUrl, '198.51.100.2')).status, 200);
+    await withServer({ ...limits, askAi: async () => ({ text: 'ok' }) }, async (baseUrl) => {
+      assert.equal((await askFrom(baseUrl, '198.51.100.1')).status, 200);
+      assert.equal((await askFrom(baseUrl, '198.51.100.1')).status, 429);
+      assert.equal((await askFrom(baseUrl, '198.51.100.2')).status, 200);
     });
   });
 }
@@ -400,7 +323,7 @@ for (const [name, target] of [
   test(`one visitor does not use up another visitor's ${name} requests`, async () => {
     // The repo root has an index.html, so this works without a build
     const distPath = path.resolve(import.meta.dirname, '..');
-    await withServer({ trustProxyHops: 2, distPath }, async (baseUrl) => {
+    await withServer({ distPath }, async (baseUrl) => {
       const remainingFor = async (visitorIp: string) => {
         const res = await fetch(`${baseUrl}${target}`, { headers: productionHeaders(visitorIp) });
         assert.equal(res.status, 200);
@@ -416,21 +339,46 @@ for (const [name, target] of [
 
 test('an IPv6 visitor cannot get a new daily limit by changing address within their own network', async () => {
   await withServer(
-    { trustProxyHops: 2, aiPerIpLimit: 50, aiVisitorDailyLimit: 1, askAi: async () => ({ text: 'ok' }) },
+    { aiPerIpLimit: 50, aiVisitorDailyLimit: 1, askAi: async () => ({ text: 'ok' }) },
     async (baseUrl) => {
-      assert.equal((await askInProduction(baseUrl, '2001:db8:1:100::1')).status, 200);
-      assert.equal((await askInProduction(baseUrl, '2001:db8:1:1ff::2')).status, 429); // same /56
-      assert.equal((await askInProduction(baseUrl, '2001:db8:1:200::1')).status, 200); // another home
+      assert.equal((await askFrom(baseUrl, '2001:db8:1:100::1')).status, 200);
+      assert.equal((await askFrom(baseUrl, '2001:db8:1:1ff::2')).status, 429); // same /56
+      assert.equal((await askFrom(baseUrl, '2001:db8:1:200::1')).status, 200); // another home
     }
   );
 });
 
+// What someone can send if they go straight to the server instead of through Cloudflare.
+for (const [name, headersFor] of [
+  ['no edge key', (ip: string) => ({ 'CF-Connecting-IP': ip })],
+  ['a wrong edge key', (ip: string) => ({ 'CF-Connecting-IP': ip, 'X-Edge-Key': 'a-guess' })],
+  ["the edge key's SHA-256, which is public", (ip: string) => ({ 'CF-Connecting-IP': ip, 'X-Edge-Key': EDGE_KEY_SHA256 })],
+  ['only X-Forwarded-For', (ip: string) => ({ 'X-Forwarded-For': ip })],
+] as const) {
+  test(`a visit with ${name} cannot choose whose daily limit it uses`, async () => {
+    await withServer(
+      { aiPerIpLimit: 50, aiVisitorDailyLimit: 1, askAi: async () => ({ text: 'ok' }) },
+      async (baseUrl) => {
+        const askDirectly = (claimedIp: string) =>
+          fetch(`${baseUrl}/api/ai/ask`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json', ...headersFor(claimedIp) },
+            body: JSON.stringify({ question: 'Next bus?' }),
+          });
+        assert.equal((await askDirectly('198.51.100.1')).status, 200);
+        assert.equal((await askDirectly('198.51.100.2')).status, 429); // not a new limit
+        assert.equal((await askFrom(baseUrl, '198.51.100.1')).status, 200); // not the real visitor's
+      }
+    );
+  });
+}
+
 test('a malformed visitor address does not get its own daily limit', async () => {
   await withServer(
-    { trustProxyHops: 2, aiPerIpLimit: 50, aiVisitorDailyLimit: 1, askAi: async () => ({ text: 'ok' }) },
+    { aiPerIpLimit: 50, aiVisitorDailyLimit: 1, askAi: async () => ({ text: 'ok' }) },
     async (baseUrl) => {
-      assert.equal((await askInProduction(baseUrl, 'not-an-address')).status, 200);
-      assert.equal((await askInProduction(baseUrl, '198.51.100.1, 198.51.100.2')).status, 429);
+      assert.equal((await askFrom(baseUrl, 'not-an-address')).status, 200);
+      assert.equal((await askFrom(baseUrl, '198.51.100.1, 198.51.100.2')).status, 429);
     }
   );
 });
@@ -441,14 +389,14 @@ for (const [name, limits] of [
 ] as const) {
   test(`the ${name} daily AI limit starts again at midnight in the UK`, async (t) => {
     t.mock.timers.enable({ apis: ['Date'], now: Date.parse('2026-07-01T23:58:00+01:00') });
-    const options = { trustProxyHops: 2, aiPerIpLimit: 50, ...limits, askAi: async () => ({ text: 'ok' }) };
+    const options = { aiPerIpLimit: 50, ...limits, askAi: async () => ({ text: 'ok' }) };
     await withServer(options, async (baseUrl) => {
-      assert.equal((await askInProduction(baseUrl, '198.51.100.1')).status, 200);
-      assert.equal((await askInProduction(baseUrl, '198.51.100.1')).status, 429);
+      assert.equal((await askFrom(baseUrl, '198.51.100.1')).status, 200);
+      assert.equal((await askFrom(baseUrl, '198.51.100.1')).status, 429);
       // In UTC it is still 1 July, so this also checks that the day is the UK's
       t.mock.timers.setTime(Date.parse('2026-07-02T00:01:00+01:00'));
-      assert.equal((await askInProduction(baseUrl, '198.51.100.1')).status, 200);
-      assert.equal((await askInProduction(baseUrl, '198.51.100.1')).status, 429);
+      assert.equal((await askFrom(baseUrl, '198.51.100.1')).status, 200);
+      assert.equal((await askFrom(baseUrl, '198.51.100.1')).status, 429);
     });
   });
 }
