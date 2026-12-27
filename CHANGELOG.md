@@ -8,6 +8,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Security
 
+- **Nobody can get around the per-visitor limits by skipping Cloudflare.** Someone who went straight to the server could claim to be a different visitor every time, or use up a real visitor's daily questions. Cloudflare now adds a secret key to every visit, and the server believes the visitor's address only when that key is right. All other visits share one set of limits. The `TRUST_PROXY_HOPS` setting is no longer used, so it is gone.
 - **Rate limits now count each visitor separately.** On the live site every visitor reached Express with the same address, so every "per IP" limit was one counter for the whole site: one visitor could block the AI assistant, or the whole site, for everyone else. Visitors are now told apart by Cloudflare's `CF-Connecting-IP` header.
 - **Daily AI limits start again at midnight UK time.** They used to run for 24 hours from the first question, so someone told to "try again tomorrow" could still be refused the next morning.
 - **Per-visitor daily AI limit.** Each visitor (by IP) can ask 50 questions a day, set with `AI_VISITOR_DAILY_LIMIT`, so one visitor cannot use up the shared daily quota. Disconnecting before the answer no longer refunds the quota, and the page now shows the limit message instead of "something went wrong".

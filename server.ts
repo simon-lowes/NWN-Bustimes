@@ -1,3 +1,4 @@
+import { createHash } from 'crypto';
 import express from 'express';
 import { isIP } from 'net';
 import path from 'path';
@@ -9,17 +10,22 @@ import { tryJevFastPath } from './server/jevFastPath.js';
 import { getDepartures, getAlerts, startBackgroundJobs, todayStr } from './server/departures.js';
 
 const PORT = parseInt(process.env.PORT || '3001', 10);
-const DEFAULT_TRUST_PROXY_HOPS = 2;
-const MAX_TRUST_PROXY_HOPS = 10;
 const DEFAULT_AI_GLOBAL_DAILY_LIMIT = 500;
 const DEFAULT_AI_VISITOR_DAILY_LIMIT = 50;
+
+/**
+ * SHA-256 of the edge key: a secret that a Cloudflare rule adds to every visit as X-Edge-Key.
+ * This is safe to publish, but the key is not, so never put the key itself in this repo.
+ * CLAUDE.md says how to change it.
+ */
+const EDGE_KEY_SHA256 = 'ac9cea7bd4ec82a52eb04b6aa911ebcbaaf54bcfaff397474d1782fb164a2d7f';
 
 export type AiHistoryEntry = { role: 'user' | 'model'; text: string };
 export type AiLocation = { lat: number; lng: number };
 type AiRequestBody = { question: string; history?: AiHistoryEntry[]; location?: AiLocation };
 
 export interface CreateAppOptions {
-  trustProxyHops?: number;
+  edgeKeySha256?: string;
   aiPerIpLimit?: number;
   aiVisitorDailyLimit?: number;
   aiGlobalDailyLimit?: number;
@@ -29,28 +35,6 @@ export interface CreateAppOptions {
     location?: AiLocation
   ) => Promise<unknown>;
   distPath?: string;
-}
-
-/**
- * Parse TRUST_PROXY_HOPS safely (non-negative integer up to MAX_TRUST_PROXY_HOPS).
- * Defaults to 2 to match the Cloudflare -> Traefik -> Express production topology.
- */
-export function parseTrustProxyHops(
-  raw: string | undefined,
-  fallback = DEFAULT_TRUST_PROXY_HOPS
-): number {
-  if (raw === undefined || raw.trim() === '') return fallback;
-  const trimmed = raw.trim();
-  if (!/^\d+$/.test(trimmed)) {
-    console.warn(`Invalid TRUST_PROXY_HOPS="${raw}", falling back to ${fallback}`);
-    return fallback;
-  }
-  const parsed = Number.parseInt(trimmed, 10);
-  if (!Number.isSafeInteger(parsed) || parsed < 0 || parsed > MAX_TRUST_PROXY_HOPS) {
-    console.warn(`Out-of-range TRUST_PROXY_HOPS="${raw}", falling back to ${fallback}`);
-    return fallback;
-  }
-  return parsed;
 }
 
 /**
@@ -76,15 +60,24 @@ export function parsePositiveInt(
 }
 
 /**
- * Tells visitors apart for the per-visitor rate limits. req.ip can't: on the live site it
- * was the same for everyone, most likely because Traefik replaces Cloudflare's
- * X-Forwarded-For with one internal address.
- * CF-Connecting-IP is set by Cloudflare itself, so visitors coming through it can't fake it.
+ * Tells visitors apart for the per-visitor rate limits.
+ * Cloudflare puts the visitor's address in CF-Connecting-IP, but someone who skips Cloudflare
+ * can put any address there, so it only counts with the right edge key.
+ * Every other visit counts by req.ip, the address of the direct connection. On the live site
+ * that is Traefik's, so those visits all share one limit. Leave Express's 'trust proxy' off:
+ * with it on, X-Forwarded-For could change req.ip.
  * IPv6 addresses are grouped by network, because one home has many.
  */
-function visitorKey(req: express.Request): string {
-  const cloudflareIp = req.get('CF-Connecting-IP') ?? '';
-  return ipKeyGenerator(isIP(cloudflareIp) ? cloudflareIp : (req.ip ?? ''));
+function visitorKeyFor(edgeKeySha256: string) {
+  return (req: express.Request): string => {
+    const edgeKey = req.get('X-Edge-Key') ?? '';
+    const cloudflareIp = req.get('CF-Connecting-IP') ?? '';
+    const cameThroughCloudflare =
+      createHash('sha256').update(edgeKey).digest('hex') === edgeKeySha256;
+    return ipKeyGenerator(
+      cameThroughCloudflare && isIP(cloudflareIp) ? cloudflareIp : (req.ip ?? '')
+    );
+  };
 }
 
 async function defaultAskAi(
@@ -101,12 +94,7 @@ async function defaultAskAi(
 export function createApp(options: CreateAppOptions = {}): express.Express {
   const app = express();
 
-  // Trust reverse proxies (Cloudflare -> Traefik = 2 hops by default) when working out
-  // req.ip. Rate limiting only falls back to req.ip; see visitorKey().
-  const trustProxyHops =
-    options.trustProxyHops ?? parseTrustProxyHops(process.env.TRUST_PROXY_HOPS);
-  app.set('trust proxy', trustProxyHops);
-
+  const visitorKey = visitorKeyFor(options.edgeKeySha256 ?? EDGE_KEY_SHA256);
   const aiPerIpLimit = options.aiPerIpLimit ?? 10;
   const aiVisitorDailyLimit =
     options.aiVisitorDailyLimit ??
