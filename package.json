@@ -12,6 +12,7 @@
     "preview": "npm run build && npm run start",
     "clean": "rm -rf dist",
     "lint": "tsc --noEmit && tsc --noEmit -p tsconfig.server.json",
+    "check-routes": "node --import=tsx scripts/check-routes.ts",
     "test": "node --import=tsx --test server/*.test.ts src/*/*.test.tsx"
   },
   "dependencies": {

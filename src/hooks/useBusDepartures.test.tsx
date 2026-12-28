@@ -14,13 +14,16 @@ Object.assign(globalThis, { document, window: { HTMLIFrameElement: class {} }, I
 const HUNSTANTON_A = '2900H5315';
 const HUNSTANTON_B = '2900H5314';
 const STAND_E = '2900K13141'; // Hospital
-const STAND_G = '2900K13143'; // Fairstead
-const STAND_H = '2900K13144'; // Hospital
+const STAND_G = '2900K13143'; // Fairstead, Hospital
 
-type Timetables = Record<string, { date: string; times: string[] }>;
+/** A route from each stand that goes to the places in the comments above. */
+const LINES: Record<string, string> = { [HUNSTANTON_A]: '36', [HUNSTANTON_B]: '36', [STAND_E]: '34', [STAND_G]: '41' };
+
+/** Every bus is on the stand's route in LINES, unless `lines` gives one for each time. */
+type Timetables = Record<string, { date: string; times: string[]; lines?: string[] }>;
 
 /** The same timetable on all these stands. A stand that is left out has not loaded. */
-function timetables(date: string, times: string[], stands = [HUNSTANTON_A, HUNSTANTON_B, STAND_E, STAND_G, STAND_H]): Timetables {
+function timetables(date: string, times: string[], stands = [HUNSTANTON_A, HUNSTANTON_B, STAND_E, STAND_G]): Timetables {
   return Object.fromEntries(stands.map((stand) => [stand, { date, times }]));
 }
 
@@ -35,16 +38,16 @@ async function openPage(t: TestContext, at: string, loaded: Timetables, destinat
     await server.answer;
     const timetable = server.loaded[stand];
     if (!timetable) return Response.json({ error: 'Timetable not loaded yet' }, { status: 503 });
-    const { date, times } = timetable;
-    const buses = times.map((time) => ({
-      line: '36',
+    const { date, times, lines } = timetable;
+    const buses = times.map((time, i) => ({
+      line: lines?.[i] ?? LINES[stand] ?? '',
       direction: stand === HUNSTANTON_B ? 'Fakenham' : "King's Lynn",
       aimed_departure_time: time,
       expected_departure_time: time,
       best_departure_estimate: time,
       date,
     }));
-    return Response.json({ atcocode: stand, name: 'Bus Stop', date, departures: buses.length ? { '36': buses } : {}, tomorrow: [] });
+    return Response.json({ atcocode: stand, name: stand === STAND_E ? 'Interchange (Stand E)' : 'Bus Stop', date, departures: buses.length ? { any: buses } : {}, tomorrow: [] });
   });
 
   let bus!: ReturnType<typeof useBusDepartures>;
@@ -72,6 +75,7 @@ async function openPage(t: TestContext, at: string, loaded: Timetables, destinat
     server,
     hunstanton: () => read(bus.hunstanton),
     kingsLynn: () => read(bus.kingsLynn),
+    kingsLynnLines: () => bus.kingsLynn.departures.map((dep) => dep.line),
     hunstantonList: () => bus.hunstanton.departures,
     wait: (seconds: number) => step(() => t.mock.timers.tick(seconds * 1000)),
     pressRefresh: () => step(() => bus.refresh()),
@@ -141,7 +145,7 @@ test('one of two stands fails: the card says some buses may be missing until it 
   assert.match(page.kingsLynn(), /Some bus times did not load, so some buses may not be shown/);
   assert.match(page.kingsLynn(), /11:20 AM/);
 
-  page.server.loaded = { ...standE, ...timetables('2026-12-07', ['10:15'], [STAND_H]) };
+  page.server.loaded = { ...standE, ...timetables('2026-12-07', ['10:15'], [STAND_G]) };
   await page.wait(30);
   assert.doesNotMatch(page.kingsLynn(), /did not load/);
   assert.match(page.kingsLynn(), /Your next bus leaves at 10:15 AM .* 1 of 2 buses today/);
@@ -186,4 +190,24 @@ test('trying again never interrupts a refresh that is still running', async (t) 
 
   await answerNow();
   assert.match(page.hunstanton(), /Your next bus leaves at 2:35 PM/);
+});
+
+test('a stand with buses to several places: shows only the ones that go to the chosen place', async (t) => {
+  const standE = {
+    ...timetables('2026-12-29', ['14:35']),
+    [STAND_E]: {
+      date: '2026-12-29',
+      times: ['10:05', '10:15', '10:25', '10:30', '10:40', '10:50'],
+      // Only some 33s go to South Wootton, and the 99 is a new route that we know nothing about.
+      lines: ['33', '34', '99', '35', '36', '44'],
+    },
+    '2900K13139': { date: '2026-12-29', times: ['10:10', '10:20'], lines: ['2', '3'] }, // Stand C
+  };
+  const page = await openPage(t, '2026-12-29T10:00:00Z', standE, 'South Wootton');
+  assert.deepEqual(page.kingsLynnLines(), ['3', '35', '36', '44']);
+});
+
+test('the card says which stand to wait at', async (t) => {
+  const page = await openPage(t, '2026-12-07T10:00:00Z', { ...timetables('2026-12-07', ['14:35']), [STAND_G]: { date: '2026-12-07', times: [] } }, 'Hospital');
+  assert.match(page.kingsLynn(), /Bus number 34 Wait at Stand E/);
 });

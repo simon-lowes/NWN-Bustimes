@@ -3,6 +3,11 @@ import { BusDeparture } from '../services/transportApi';
 import { formatTime12h } from '../utils/time';
 import { motion } from 'motion/react';
 
+/** "Bus 34 from Stand E" */
+function busName(bus: BusDeparture): string {
+  return `Bus ${bus.line}${bus.standName ? ` from ${bus.standName}` : ''}`;
+}
+
 interface BusCardProps {
   title: string;
   subtitle: string;
@@ -37,7 +42,7 @@ export function BusCard({ title, subtitle, departures, currentIndex, firstTomorr
 
   const tomorrowLine = firstTomorrow && (
     <p className="text-xl text-brown mt-3 mb-0">
-      The first bus tomorrow{known} leaves at <strong>{formatTime12h(firstTomorrow.best_departure_estimate)}</strong> — Bus {firstTomorrow.line}.
+      The first bus tomorrow{known} leaves at <strong>{formatTime12h(firstTomorrow.best_departure_estimate)}</strong> — {busName(firstTomorrow)}.
     </p>
   );
 
@@ -126,6 +131,9 @@ export function BusCard({ title, subtitle, departures, currentIndex, firstTomorr
                     <div className="inline-block mt-3 bg-cream text-brown text-2xl font-semibold px-5 py-3 rounded-2xl border-2 border-peach">
                       Bus number {selectedBus.line}
                     </div>
+                    {selectedBus.standName && (
+                      <p className="text-2xl font-semibold text-brown mt-3 mb-0">Wait at {selectedBus.standName}</p>
+                    )}
                   </div>
 
                   <button
@@ -148,7 +156,7 @@ export function BusCard({ title, subtitle, departures, currentIndex, firstTomorr
             {lastBus && lastBus !== selectedBus && !allGone && (
               <div className="last-bus-callout">
                 <p className="text-xl font-medium text-brown m-0 flex items-center gap-2">
-                  The last bus today{known} leaves at {formatTime12h(lastBus.best_departure_estimate)} — Bus {lastBus.line}
+                  The last bus today{known} leaves at {formatTime12h(lastBus.best_departure_estimate)} — {busName(lastBus)}
                   {lastBus.date > today && (
                     <span className="bg-coral text-white text-sm font-semibold px-3 py-1 rounded-full">Tomorrow</span>
                   )}

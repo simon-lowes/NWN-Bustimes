@@ -5,6 +5,8 @@ export interface BusDeparture {
   expected_departure_time: string;
   best_departure_estimate: string;
   date: string;
+  /** Where to wait, such as "Stand E". Added by the page, not sent by the server. */
+  standName?: string;
 }
 
 export interface StopDepartures {

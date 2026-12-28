@@ -107,7 +107,7 @@ export default function App() {
             <option value="Gaywood">Gaywood</option>
             <option value="South Wootton">South Wootton</option>
             <option value="North Wootton">North Wootton</option>
-            <option value="West Lynn">West Lynn</option>
+            <option value="North Lynn">North Lynn</option>
           </select>
         </motion.div>
 

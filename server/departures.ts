@@ -3,6 +3,7 @@ import { getAttributeValue, removeElement, textContent } from 'domutils';
 import type { AnyNode, Element } from 'domhandler';
 import { parse } from 'parse5';
 import { adapter } from 'parse5-htmlparser2-tree-adapter';
+import { describeRoutes } from './routes.js';
 
 export interface BusDeparture {
   line: string;
@@ -42,16 +43,6 @@ export const STOP_NAMES: Record<string, string> = {
   '2900K13141': "King's Lynn Transport Interchange (Stand E)",
   '2900K13143': "King's Lynn Transport Interchange (Stand G)",
   '2900K13144': "King's Lynn Transport Interchange (Stand H)",
-};
-
-// What destinations each stand serves — critical for AI context
-export const STAND_DESTINATIONS: Record<string, string> = {
-  '2900H5315': 'buses to King\'s Lynn',
-  '2900H5314': 'buses to Fakenham',
-  '2900K13139': 'buses to West Lynn (routes 2, 3)',
-  '2900K13141': 'buses to Hospital, South Wootton, North Wootton, Hunstanton (routes 33-36)',
-  '2900K13143': 'buses to Fairstead Estate (routes 41, 42)',
-  '2900K13144': 'buses to Gaywood, Hospital (routes 3H, 4, 5, 32, 47)',
 };
 
 const ALL_ATCO_CODES = Object.keys(STOP_NAMES);
@@ -483,7 +474,7 @@ export async function getDepartureSummary(now: Date = new Date()): Promise<strin
     lines.push(
       formatStopSummary(
         full.name,
-        STAND_DESTINATIONS[atcocode] ?? '',
+        describeRoutes(atcocode),
         Object.values(full.departures).flat(),
         Object.values(upcoming.departures).flat(),
         full.tomorrow,
