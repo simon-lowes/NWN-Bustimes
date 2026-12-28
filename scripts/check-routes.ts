@@ -3,7 +3,8 @@
  * Saturday and Sunday. Run it with `npm run check-routes`. It takes a few minutes, because it
  * asks for one trip at a time. Dates can be given instead: `npm run check-routes -- 2027-01-05`.
  */
-import { nextDateStr, nextPageTime, STOP_NAMES, todayStr } from '../server/departures.js';
+import { getAttributeValue, textContent } from 'domutils';
+import { nextDateStr, nextPageTime, parseHtml, select, STOP_NAMES, todayStr } from '../server/departures.js';
 import { ROUTES } from '../server/routes.js';
 
 async function get(path: string): Promise<Response> {
@@ -53,10 +54,12 @@ for (const date of dates) {
   for (const [stand, routes] of Object.entries(ROUTES)) {
     for (let time: string | null = '00:00'; time; ) {
       const html = await (await get(`/stops/${stand}/departures?date=${date}&time=${encodeURIComponent(time)}`)).text();
-      for (const [row] of html.matchAll(/<tr>.*?<\/tr>/gs)) {
-        const id = /\/trips\/(\d+)/.exec(row)?.[1];
-        const line = /<td[^>]*>(.*?)<\/td>/s.exec(row)?.[1]?.replace(/<[^>]+>/g, '').trim();
-        if (!line) continue; // the header row
+      for (const row of select('table tbody tr', parseHtml(html))) {
+        const [lineCell] = select('td', row);
+        const [tripLink] = select('a[href^="/trips/"]', row);
+        const id = /\d+/.exec((tripLink && getAttributeValue(tripLink, 'href')) ?? '')?.[0];
+        const line = lineCell && textContent(lineCell).trim();
+        if (!line) continue;
         const route = routes[line];
         const bus = `${STOP_NAMES[stand]}: Route ${line}`;
         if (!route) {

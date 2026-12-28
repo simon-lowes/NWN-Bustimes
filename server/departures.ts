@@ -159,11 +159,11 @@ function filterPastDepartures(stop: StopDepartures, now: Date = new Date()): Sto
 // --- Timetable Source: bustimes.org ---
 
 /** Spec-compliant HTML parse into a tree that css-select and domutils can query. */
-function parseHtml(html: string) {
+export function parseHtml(html: string) {
   return parse(html, { treeAdapter: adapter });
 }
 
-function select(selector: string, root: AnyNode): Element[] {
+export function select(selector: string, root: AnyNode): Element[] {
   return selectAll<AnyNode, Element>(selector, root);
 }
 
