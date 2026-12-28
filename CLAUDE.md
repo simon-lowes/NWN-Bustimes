@@ -21,9 +21,9 @@ Built for an elderly relative (83) — clarity and correctness are paramount.
   - Scrapes bustimes.org HTML for timetable data (parse5 + css-select + domutils; cheerio was dropped because it pins vulnerable versions of these). The departures page is paginated (~12 rows): the scraper starts at `time=00:00` and follows "Later" links while they stay on today's date, so the cache holds the whole day. Times are padded to `HH:MM` at scrape time.
   - 4-hour TTL cache, also refreshed when the UK date changes; serves stale data on expiry until refresh succeeds. Background refresh triggers on expiry detection (checked every 60s) + startup.
   - `getDepartureSummary()` builds plain-text summary injected into every AI prompt. "No departure data loaded" means not loaded; "No buses are scheduled from this stop today" means loaded and empty. An empty `tomorrow` can also mean that page failed to load, so it reads "Tomorrow's buses are not known", never that there are none.
-  - `STAND_DESTINATIONS` maps ATCO codes to human-readable destination labels (critical for AI context — scraped direction text is misleading)
   - Alerts disabled (returns `[]`) — will re-enable when reliable confirmation method found
   - **All live data code (nextbuses.mobi, live cache, alert detection, cooldowns) removed.** See git commit `0f263c2` for full implementation.
+- `server/routes.ts` — Where each route goes from each stand. The page, the AI summary and the Jev fast path all use it, because scraped direction text is misleading. A route that isn't in the table, or that only sometimes goes to a place, is never offered for that place. After changing it, and when routes change, run `npm run check-routes` (a few minutes): it compares the table with the stops of every trip on bustimes.org.
 - `server/aiService.ts` — Gemini integration:
   - `getUkTime()` fetches authoritative UK time from worldtimeapi.org (3s timeout, fallback to server clock)
   - `askBusQuestion()` injects departure summary + verified UK time into every prompt
@@ -42,7 +42,7 @@ Built for an elderly relative (83) — clarity and correctness are paramount.
 - Hunstanton Stand B (departures to Fakenham): `2900H5314`
 - Hunstanton Bay 1 (arrivals only, NOT for departures): `2900H5316`
 - King's Lynn Stand C (routes 2, 3): `2900K13139`
-- King's Lynn Stand E (routes 33-36): `2900K13141`
+- King's Lynn Stand E (routes 33-36, 44): `2900K13141`
 - King's Lynn Stand G (routes 41, 42): `2900K13143`
 - King's Lynn Stand H (routes 3H, 4, 5, 32, 47): `2900K13144`
 
@@ -71,7 +71,7 @@ Built for an elderly relative (83) — clarity and correctness are paramount.
 - **Timetable-only** — live data sources (nextbuses.mobi) were corrupting timetable data and causing incorrect AI responses. Removed entirely until a reliable confirmation method is found.
 - API key is server-side only — never in client bundle
 - TypeScript strict mode + `noUncheckedIndexedAccess` enabled
-- Stand selection filters departures (not direction keyword matching) — scraped directions show terminus names, not neighborhoods
+- Route selection filters departures (`server/routes.ts`), not stand selection or direction keyword matching. One stand has buses to different places, and scraped directions show terminus names, not neighborhoods
 - `todayStr()` uses UK timezone (Intl.DateTimeFormat), NOT UTC — avoids off-by-one during BST
 - Departure summary omits scraped direction text — AI was misinterpreting "to King's Lynn" on buses departing King's Lynn
 - `.env` file is local-only, gitignored. Docker gets env vars via service update.
@@ -87,7 +87,7 @@ Built for an elderly relative (83) — clarity and correctness are paramount.
 - AI had zero access to app's own departure data — injecting `getDepartureSummary()` into every prompt was the fix
 - `toLocaleString('en-GB')` without `weekday: 'long'` caused Gemini to guess the day wrong
 - Server clock can drift — worldtimeapi.org provides authoritative UK time
-- bustimes.org direction text is unreliable (e.g., "to King's Lynn" for buses leaving King's Lynn) — use `STAND_DESTINATIONS` labels instead
+- bustimes.org direction text is unreliable (e.g., "to King's Lynn" for buses leaving King's Lynn) — use the route table in `server/routes.ts` instead
 - `slice(0, 4)` on departure summary hid the last bus — never truncate departure data
 - Startup race: server must await timetable cache population before accepting requests
 
@@ -116,6 +116,11 @@ Built for an elderly relative (83) — clarity and correctness are paramount.
 - One success is not "loaded". The hook recorded a fetch as done when any stand worked, so the missing stands were never asked for again.
 - Gemini follows a rule and ignores an exception added to it. "Suggest refreshing if the user doubts you, except when there are no buses" still suggested refreshing on the live site. Write one rule with the condition first ("Only if ...").
 - Tests of the prompt text can't show how Gemini answers. Before merging a prompt change, ask the real model, with follow-ups such as "Are you sure?". Use the real date: with a pretend one, Gemini sometimes said there were no buses although it was sent some.
+
+### 28 December 2026
+- Every bus from a stand used to count as going to every place on the stand's label, and nobody had checked the labels. The page sent people to West Lynn on the 2 and 3 (which go to North Lynn and the Woottons), to North Wootton from Stand E (no bus there goes), and to South Wootton on the 34. The assistant said the same. Check where a bus goes from its list of stops (`https://bustimes.org/api/trips/<id>/`), never from its stand or direction.
+- West Lynn's buses (54, 54A, 505) don't use the stands this app reads, so it is no longer offered.
+- `server/routes.ts` also runs in the browser: avoid new array methods such as `toReversed`, which would break the page on older phones.
 
 ## CI and Dependabot
 - `smoke-test.yml` runs lint (tsc), build and unit tests (`npm test`, `node:test` files in `server/*.test.ts` and `src/*/*.test.tsx`) on every PR. The hook tests run the real hook in React with a few stubbed browser globals, so there is no jsdom.

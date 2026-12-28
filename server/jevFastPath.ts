@@ -2,16 +2,19 @@
 // Jev judges (which stand, which intent); code decides and answers from the timetable.
 // OFF unless TYPESAFE_API_KEY is set. Any failure or low confidence returns null,
 // and the caller falls back to Gemini (today's behaviour).
-import { getDepartures, getUKTimeNow, timeToMinutes, todayStr, STOP_NAMES, STAND_DESTINATIONS, type BusDeparture } from './departures.js';
+import { getDepartures, getUKTimeNow, timeToMinutes, todayStr, STOP_NAMES, type BusDeparture } from './departures.js';
+import { describeRoutes, goesTo, lynnStandsFor, ROUTES } from './routes.js';
 import type { AiResponse } from './aiService.js';
 
-export const JEV_THRESHOLDS = { stand: 0.85, intent: 0.85 };
+export const JEV_THRESHOLDS = { stand: 0.85, intent: 0.85, destination: 0.85 };
+/** Every place that some route goes to. */
+const PLACES = [...new Set(Object.values(ROUTES).flatMap((routes) => Object.values(routes).flatMap((route) => route.goesTo)))];
 const JEV_URL = 'https://api.typesafe.ai/v1/systemone';
 
 type Choice = { choice: string; probabilities?: Record<string, number> };
 
 export function buildJevRequest(question: string) {
-  const stands = Object.keys(STOP_NAMES).map((code) => `${code}: ${STOP_NAMES[code]} - ${STAND_DESTINATIONS[code] ?? ''}`);
+  const stands = Object.keys(STOP_NAMES).map((code) => `${code}: ${STOP_NAMES[code]} - ${describeRoutes(code)}`);
   return {
     model: process.env.JEV_MODEL || 'jev-latest',
     state: { question, stands },
@@ -25,6 +28,11 @@ export function buildJevRequest(question: string) {
         type: 'choice',
         instructions: 'Is `question` asking only for the next bus, only for the last bus today, or something else?',
         criteria: ['next', 'last', 'other'],
+      },
+      destination: {
+        type: 'choice',
+        instructions: 'Which place does the passenger in `question` want to go to? "Hospital" is the Queen Elizabeth Hospital and "Fairstead" is the Fairstead Estate. Answer "unsure" if the question does not name one of these places.',
+        criteria: [...PLACES, 'unsure'],
       },
     },
   };
@@ -53,15 +61,20 @@ export function to12h(hhmm: string): string {
   return `${h % 12 || 12}:${String(m).padStart(2, '0')} ${h >= 12 ? 'PM' : 'AM'}`;
 }
 
+/** The stand's buses that go to the place, or none if it can also be reached from another stand. */
+export function departuresTo(stand: string, place: string, deps: BusDeparture[]): BusDeparture[] {
+  const isLynn = stand.startsWith('2900K');
+  if (isLynn && lynnStandsFor(place).some((other) => other !== stand)) return [];
+  return deps.filter((dep) => goesTo(stand, dep.line, place));
+}
+
 /**
- * Uses the stand's destination label, never the scraped direction text: at
+ * Names the place from the route table, never the scraped direction text: at
  * King's Lynn stands loop routes read "King's Lynn" (e.g. the 42 to Fairstead).
  */
-export function formatFastPathAnswer(stand: string, intent: 'next' | 'last', dep: BusDeparture): string {
+export function formatFastPathAnswer(stand: string, intent: 'next' | 'last', place: string, dep: BusDeparture): string {
   const label = intent === 'next' ? 'The next scheduled bus' : 'The last scheduled bus today';
-  const serves = STAND_DESTINATIONS[stand];
-  const answer = `${label} from ${STOP_NAMES[stand]} is Bus ${dep.line} at ${to12h(dep.best_departure_estimate || dep.aimed_departure_time)}.`;
-  return serves ? `${answer} This stand has ${serves}.` : answer;
+  return `${label} to ${place} from ${STOP_NAMES[stand]} is Bus ${dep.line} at ${to12h(dep.best_departure_estimate || dep.aimed_departure_time)}.`;
 }
 
 export async function tryJevFastPath(question: string): Promise<AiResponse | null> {
@@ -81,13 +94,15 @@ export async function tryJevFastPath(question: string): Promise<AiResponse | nul
     const intent = confident(answers.intent, JEV_THRESHOLDS.intent);
     if (!stand || stand === 'unsure' || !(stand in STOP_NAMES)) return null;
     if (intent !== 'next' && intent !== 'last') return null;
+    const place = confident(answers.destination, JEV_THRESHOLDS.destination);
+    if (!place || place === 'unsure') return null;
     const data = await getDepartures(stand);
-    const all = Object.values(data.departures).flat();
+    const all = departuresTo(stand, place, Object.values(data.departures).flat());
     const nowMinutes = timeToMinutes(getUKTimeNow());
     if (nowMinutes === null) return null;
     const dep = pickDeparture(all, intent, todayStr(), nowMinutes);
     if (!dep) return null; // empty may mean data failed to load: let Gemini handle the wording
-    return { text: formatFastPathAnswer(stand, intent, dep), links: [] };
+    return { text: formatFastPathAnswer(stand, intent, place, dep), links: [] };
   } catch {
     return null;
   }

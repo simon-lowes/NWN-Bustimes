@@ -1,22 +1,11 @@
 import { useEffect, useState, useCallback, useRef, useMemo } from 'react';
 import { getLiveDepartures, getAlerts, BusDeparture, StopDepartures, Alert } from '../services/transportApi';
 import { findNextIndex, ukDate, ukTimeHHMM } from '../utils/time';
+import { goesTo, lynnStandsFor } from '../../server/routes';
 import { LatestRequestGuard, shouldRefreshForClockTick } from '../utils/requestGuard';
 
 // Hunstanton departures go from Stand A and Stand B (Bay 1 is arrivals-only)
 const HUNSTANTON_STANDS = ['2900H5315', '2900H5314'];
-
-// Each dropdown destination maps to the King's Lynn stands that serve it.
-// Stand selection IS the filter — nextbuses directions show terminus names
-// (e.g. "Kings Lynn, Transport Interchange") not neighborhoods.
-const DESTINATION_STOPS: Record<string, string[]> = {
-  Fairstead:       ['2900K13143'],           // Stand G: 41, 42
-  Hospital:        ['2900K13141', '2900K13144'], // Stand E: 33-36, Stand H: 4, 5, 32
-  Gaywood:         ['2900K13144'],           // Stand H: 3H, 4, 5, 32, 47
-  'South Wootton': ['2900K13141'],           // Stand E: 33, 34, 35, 36
-  'North Wootton': ['2900K13141'],           // Stand E: 33, 34, 35, 36
-  'West Lynn':     ['2900K13139'],           // Stand C: 2, 3
-};
 
 const STALE_AFTER_MS = 30 * 60 * 1000;
 
@@ -49,13 +38,17 @@ async function loadTimetables(stands: string[], today: string, signal: AbortSign
 function cardTimes(
   stands: string[],
   timetables: Timetables,
-  wanted: (dep: BusDeparture) => boolean = () => true,
+  wanted: (dep: BusDeparture, stand: string) => boolean,
 ): CardTimes {
   const loaded = stands.flatMap((code) => timetables[code] ?? []);
   const byTime = (a: BusDeparture, b: BusDeparture) => a.aimed_departure_time.localeCompare(b.aimed_departure_time);
+  const busesFrom = (stop: StopDepartures, deps: BusDeparture[]) => {
+    const standName = /Stand \w+/.exec(stop.name)?.[0];
+    return deps.filter((dep) => wanted(dep, stop.atcocode)).map((dep) => ({ ...dep, standName }));
+  };
   return {
-    departures: loaded.flatMap((stop) => Object.values(stop.departures).flat()).filter(wanted).sort(byTime),
-    firstTomorrow: loaded.flatMap((stop) => stop.tomorrow ?? []).filter(wanted).sort(byTime)[0] ?? null,
+    departures: loaded.flatMap((stop) => busesFrom(stop, Object.values(stop.departures).flat())).sort(byTime),
+    firstTomorrow: loaded.flatMap((stop) => busesFrom(stop, stop.tomorrow ?? [])).sort(byTime)[0] ?? null,
     allLoaded: loaded.length === stands.length,
   };
 }
@@ -99,8 +92,9 @@ export function useBusDepartures(targetDestination: string) {
 
   // Fetch every stand or, with onlyMissing, quietly try again for the ones that did not load.
   const fetchBuses = useCallback(async (onlyMissing = false) => {
-    // No direction filter needed for King's Lynn — stand selection determines the destination.
-    const kingsLynnStands = DESTINATION_STOPS[targetDestination] ?? [];
+    // One stand has buses to different places, so choose by route, not by stand.
+    const kingsLynnStands = lynnStandsFor(targetDestination);
+    const goesToTarget = (dep: BusDeparture, stand: string) => goesTo(stand, dep.line, targetDestination);
     const stands = [...HUNSTANTON_STANDS, ...kingsLynnStands];
 
     await requestGuard.run(
@@ -123,7 +117,7 @@ export function useBusDepartures(targetDestination: string) {
         // move someone who is looking at a later bus back to the next one.
         const gained = (codes: string[]) => !onlyMissing || codes.some((code) => loaded[code]);
         if (gained(HUNSTANTON_STANDS)) setHunstanton(cardTimes(HUNSTANTON_STANDS, fetched.timetables, goesToLynn));
-        if (gained(kingsLynnStands)) setKingsLynn(cardTimes(kingsLynnStands, fetched.timetables));
+        if (gained(kingsLynnStands)) setKingsLynn(cardTimes(kingsLynnStands, fetched.timetables, goesToTarget));
 
         const now = new Date();
         setUkClock({ date: ukDate(now), time: ukTimeHHMM(now) });

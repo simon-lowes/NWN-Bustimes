@@ -18,6 +18,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Fixed
 
+- **King's Lynn destinations listed buses that don't go there.** The page treated every bus from a stand as going to every place that the stand was listed for. It gave the 2 and 3 for West Lynn, the 33 to 36 for North Wootton, and the 34 for South Wootton, although none of them go there. It also left out buses that do go, so Gaywood could show "no more buses today" hours too early. The page and the AI assistant now use one table of where each route goes, checked against the stops of every trip. `npm run check-routes` checks it again.
+- **"West Lynn" is now "North Lynn".** No bus from the stands this app reads goes to West Lynn.
 - **"There are no buses from here today." when the timetable had not loaded.** This showed after midnight on a page left open, when one stand's request failed, and when bustimes.org was down as the server started. `/api/departures/:atcocode` now answers 503 until that stand's timetable for today has loaded, and the card says the bus times could not be loaded. If only some of a card's stands loaded, it shows the buses it has and says that some may be missing. The page tries again every 30 seconds until it has every stand, without clearing the cards.
 - **Yesterday's buses stayed up after midnight** if the phone's clock was slightly ahead of the server's. Each timetable now says which day it is for, and the page asks again until it has today's.
 - **The AI assistant said "please try refreshing" when there were simply no buses.** On a day with no buses and none known for tomorrow, such as Christmas Day, it was told that the times had not loaded. It is now told that no buses are scheduled today, and to suggest refreshing to someone who doubts an answer only if that stop's times did not load. Otherwise it repeats its answer. Whenever it isn't given the first bus tomorrow, it is told that it doesn't have tomorrow's times, so that it doesn't claim that no buses run tomorrow.
@@ -31,6 +33,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Added
 
+- The bus cards say which stand to wait at.
 - Timeouts across the full request chain: Gemini API 30s, AI client fetch 45s, departures client fetch 15s, bustimes.org proxy 10s
 - `Cache-Control: no-store` on all `/api/*` responses to prevent Cloudflare caching error responses
 - Cache refresh now triggers on expiry detection (checked every 60s) instead of fixed hours (6/10/14/18)
