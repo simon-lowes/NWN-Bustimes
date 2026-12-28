@@ -22,7 +22,7 @@
     "express": "^5.3.0",
     "express-rate-limit": "^8.7.6",
     "helmet": "^9.0.0",
-    "motion": "^15.0.1",
+    "motion": "^15.0.3",
     "parse5": "^8.1.1",
     "parse5-htmlparser2-tree-adapter": "^8.0.2",
     "react": "^19.3.1",
